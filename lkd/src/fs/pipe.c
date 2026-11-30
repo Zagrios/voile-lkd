@@ -122,7 +122,7 @@ static int64_t pipe_fcntl(lkd_task *t, lkd_fdobj *o, uint32_t cmd, uint64_t arg)
 static uint32_t pipe_poll(lkd_fdobj *o, uint32_t want)
 {
     struct pollfd p = { .fd = o->host_fd, .events = POLLIN | POLLOUT };
-    if (poll(&p, 1, 0) < 0) return 0;
+    if (lkd_poll0(&p, 1) < 0) return 0;
     uint32_t ev = 0;
     if ((atomic_load(&o->status_flags) & LX_O_ACCMODE) == LX_O_WRONLY && (p.revents & POLLHUP)) {
         /* write end whose readers are gone: Linux pipe_poll gives EPOLLERR and, while the pipe is not

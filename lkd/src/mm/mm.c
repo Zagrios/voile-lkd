@@ -32,7 +32,7 @@ void mm_guard_gen_bump(lkd_mm *mm, uint64_t s, uint64_t e)
 }
 void mm_wlock(lkd_mm *mm)
 {
-    mrw_wrlock(&mm->vlock);
+    mrw_wrlock_counted(&mm->vlock);
     mm_guard_gen_bump_all(mm);
 }
 void mm_wunlock(lkd_mm *mm)
@@ -44,7 +44,7 @@ void mm_wunlock(lkd_mm *mm)
  * guarded pages stay valid (an mmap or munmap anywhere used to send every stub of the process back to the fault). */
 void mm_wlock_range(lkd_mm *mm, uint64_t s, uint64_t e)
 {
-    mrw_wrlock(&mm->vlock);
+    mrw_wrlock_counted(&mm->vlock);
     mm_guard_gen_bump(mm, s, e);
 }
 void mm_wunlock_range(lkd_mm *mm, uint64_t s, uint64_t e)
@@ -52,7 +52,7 @@ void mm_wunlock_range(lkd_mm *mm, uint64_t s, uint64_t e)
     mm_guard_gen_bump(mm, s, e);
     mrw_wrunlock(&mm->vlock);
 }
-void mm_wlock_same(lkd_mm *mm) { mrw_wrlock(&mm->vlock); }
+void mm_wlock_same(lkd_mm *mm) { mrw_wrlock_counted(&mm->vlock); }
 void mm_wunlock_same(lkd_mm *mm) { mrw_wrunlock(&mm->vlock); }
 lkd_mm *mm_of(lkd_task *t) { return t ? t->mm : NULL; }
 
@@ -996,11 +996,21 @@ uint64_t mm_get_unmapped(lkd_mm *mm, uint64_t hint, uint64_t len, uint64_t pgoff
 
 /* ---- Validation hook --------------------------------------------------------------------------- */
 
+_Atomic uint64_t mm_map_gen;
+
 int mm_check_range_mm(lkd_mm *mm, uint64_t gva, uint64_t len, int need_write, int force)
 {
     if (len == 0) return 0;
     uint64_t end = gva + len;
     if (end < gva) return -LX_EFAULT;
+    /* Every syscall validates its arguments, mostly on the thread's own stack, and the threads of a game make a
+     * million a second: the VMA they all read-locked was the one cache line they all wrote. A thread remembers the last
+     * VMA that allowed what it asked, as long as no map changed. The check is advisory (CONVENTIONS.md 2.6): a change
+     * right after it was always possible. */
+    static _Thread_local struct { lkd_mm *mm; uint64_t gen, start, end; int write; } last;
+    uint64_t gen = atomic_load(&mm_map_gen);
+    if (last.mm == mm && last.gen == gen && gva >= last.start && end <= last.end && (!need_write || last.write) && !force)
+        return 0;
     int r = 0;
     mrw_rdlock(&mm->vlock);
     uint64_t cur = gva;
@@ -1012,6 +1022,14 @@ int mm_check_range_mm(lkd_mm *mm, uint64_t gva, uint64_t len, int need_write, in
         } else if (need_write && (v->vflags & VF_SHARED) && !(v->vflags & VF_MAYWRITE)) {
             r = -LX_EFAULT; /* FOLL_FORCE cannot write a read-only shared mapping */
             break;
+        }
+        if (!force && cur == gva && v->end >= end) {
+            /* the count while the lock is held: the state this entry describes */
+            last.mm = mm;
+            last.gen = atomic_load(&mm_map_gen);
+            last.start = v->start;
+            last.end = v->end;
+            last.write = (v->prot & LX_PROT_WRITE) != 0;
         }
         cur = v->end;
     }
@@ -1518,7 +1536,7 @@ void lkd_mm_fork_prepare(lkd_task *t, uint64_t clone_flags)
     if (!mm) return;
     mm_lock(mm);
     mm_watch_lock();
-    mrw_wrlock(&mm->vlock);
+    mrw_wrlock_counted(&mm->vlock);
 }
 
 void lkd_mm_fork_parent(lkd_task *t, pid_t host_child)

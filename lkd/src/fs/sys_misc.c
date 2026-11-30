@@ -9,6 +9,7 @@
 #include <unistd.h>
 
 #include "fs_priv.h"
+#include "ntsync.h"
 
 int fs_memfd_fallocate(lkd_fdobj *o, int mode, int64_t off, int64_t len);
 
@@ -321,9 +322,14 @@ LKD_SYSCALL(ioctl)
     int fd = LKD_ARGI(0);
     uint32_t cmd = LKD_ARGUI(1);
     uint64_t arg = LKD_ARGU(2);
+    int64_t r;
+    if (((cmd >> 8) & 0xff) == 'N') { /* ntsync, the hottest ioctls of a Windows game by far */
+        int done;
+        r = lkd_ntsync_ioctl(t, fd, cmd, arg, &done);
+        if (done) return r;
+    }
     lkd_fdobj *o = lkd_fd_get(t, fd, NULL);
     if (!o) return -LX_EBADF;
-    int64_t r;
     if (fs_obj_is_path(o)) { lkd_fdobj_put(o); return -LX_EBADF; }
     switch (cmd) {
     case LX_FIOCLEX: r = lkd_fd_set_cloexec(t, fd, 1); break;

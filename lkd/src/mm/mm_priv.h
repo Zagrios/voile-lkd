@@ -213,6 +213,16 @@ static inline void mrw_wrlock(mm_rwlock *l)
     }
 }
 
+/* Counts the times a vlock was taken for writing, of any mm: while it keeps its value, no map of the process changed
+ * (mm_check_range_mm's cache). */
+extern _Atomic uint64_t mm_map_gen;
+
+static inline void mrw_wrlock_counted(mm_rwlock *l)
+{
+    mrw_wrlock(l);
+    atomic_fetch_add(&mm_map_gen, 1);
+}
+
 /* Waiting readers leave no trace in the word: always wake. Writes (map changes) are rare next to reads. */
 static inline void mrw_wrunlock(mm_rwlock *l)
 {

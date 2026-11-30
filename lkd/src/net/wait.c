@@ -57,7 +57,7 @@ uint32_t net_obj_revents(lkd_fdobj *o, uint32_t want, short hrev, int have_hrev)
         short hev;
         net_obj_waitsrc(o, want, &hfd, &hev);
         struct pollfd p = { .fd = hfd, .events = hev, .revents = 0 };
-        if (poll(&p, 1, 0) < 0) return LX_POLLERR;
+        if (lkd_poll0(&p, 1) < 0) return LX_POLLERR;
         hrev = p.revents;
     }
     return net_host_revents_to_lx(hrev);

@@ -477,6 +477,7 @@ static int ep_collect(lkd_fdobj *eo, struct ready *out, int max)
 
     /* 2. kqueue candidates */
     struct timespec zero = { 0, 0 };
+    if (!lkd_readable0(ep_kq(eo))) return n; /* a kevent with nothing ready takes 12 us (core/block.c) */
     int kn = kevent(ep_kq(eo), NULL, 0, kev, EP_KEV_BATCH, &zero);
     if (kn <= 0) return n;
     for (int k = 0; k < kn && n < max; k++) {
@@ -498,7 +499,15 @@ static int ep_collect(lkd_fdobj *eo, struct ready *out, int max)
         while (rc > 0 && !atomic_compare_exchange_weak(&ob->refs, &rc, rc + 1)) { }
         net_unlock();
         if (rc <= 0) continue;
-        uint32_t r = net_obj_revents(ob, ev, 0, 0) & (ev | EP_LEVEL_MASK);
+        uint32_t r;
+        /* The read end of a pipe: kevent just told what poll() would, the bytes there and whether the writers are gone.
+         * wineserver's requests come through such pipes. */
+        if (ob->kind == LKD_FD_PIPE && kev[k].filter == EVFILT_READ && (kev[k].data > 0 || (kev[k].flags & EV_EOF)) &&
+            (atomic_load(&ob->status_flags) & LX_O_ACCMODE) == LX_O_RDONLY)
+            r = (kev[k].data > 0 ? LX_EPOLLIN | LX_EPOLLRDNORM : 0) | (kev[k].flags & EV_EOF ? LX_EPOLLHUP : 0);
+        else
+            r = net_obj_revents(ob, ev, 0, 0);
+        r &= ev | EP_LEVEL_MASK;
         lkd_fdobj_put(ob);
         if (!r) continue;
         out[n].events = r;

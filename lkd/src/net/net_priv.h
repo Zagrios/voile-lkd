@@ -64,6 +64,7 @@ struct net_sock {
     uint8_t name[sizeof(struct lx_sockaddr_un)];
     uint32_t name_len;              /* 0 = unbound */
     uint8_t peer[sizeof(struct lx_sockaddr_un)];
+    _Atomic int family_peer;        /* net_peer_is_family answered 1: the peer of a connected stream stays its peer */
     uint32_t peer_len;
     int abs_lock_fd;                /* flock'ed lock file of a bound abstract name, or -1 */
     int nl_peer;                    /* AF_NETLINK: the end LKD writes answers into (ifaces.c), else 0 */

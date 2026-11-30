@@ -66,6 +66,17 @@ struct sig_task *sig_task_of(lkd_task *t)
     return st;
 }
 
+struct sig_task *sig_task_ready(lkd_task *t)
+{
+    struct sig_task *st = __atomic_load_n((struct sig_task **)&t->pending.queue, __ATOMIC_ACQUIRE);
+    if (st) return st;
+    struct lkd_sigproc *sp = sig_proc(t->proc);
+    sig_lock(sp);
+    st = sig_task_of(t);
+    sig_unlock(sp);
+    return st;
+}
+
 struct lkd_sighand *sig_hand(lkd_task *t)
 {
     if (t->sighand) return t->sighand;
@@ -195,6 +206,7 @@ void lkd_sig_task_exit(lkd_task *t)
     sq_flush(&st->q, ~0ull, &sp->queued);
     atomic_store(&t->pending.bits, 0);
     atomic_store(&st->fx, NULL);
+    sig_ntsync_task_exit(st);
     sig_unlock(sp);
     sig_wakeset_run(&ws);
     if (notify) sig_notify_parent(t->proc, LX_CLD_STOPPED, signo);
@@ -285,6 +297,7 @@ void lkd_sig_fork_child(lkd_task *t)
             sq_init(&st->q);
             st->real_blocked = 0;
             st->parked = 0;
+            st->nt_waiter = 0; /* the parent's */
             atomic_store(&st->fx, NULL);
         }
         atomic_store(&t->pending.bits, 0);

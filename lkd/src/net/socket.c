@@ -55,7 +55,7 @@ static uint32_t sock_poll(lkd_fdobj *o, uint32_t want)
     int hfd = o->host_fd;
     struct pollfd p = { .fd = hfd, .events = POLLIN | POLLOUT, .revents = 0 };
     if (want & LX_POLLPRI) p.events |= POLLPRI;
-    if (poll(&p, 1, 0) < 0) return LX_POLLERR;
+    if (lkd_poll0(&p, 1) < 0) return LX_POLLERR;
     short h = p.revents;
     if (!is_stream(sk)) {
         uint32_t r = net_host_revents_to_lx(h & ~POLLHUP);

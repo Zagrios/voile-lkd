@@ -108,6 +108,8 @@ int lkd_fd_install_at(lkd_task *t, int fd, lkd_fdobj *o, int cloexec);
 /* Object behind fd, with a new reference to put with lkd_fdobj_put, or NULL (errno semantics: the caller
  * returns -LX_EBADF). If cloexec_out is not NULL it receives the descriptor flag. */
 lkd_fdobj *lkd_fd_get(lkd_task *t, int fd, int *cloexec_out);
+/* fn on the object behind each descriptor, with no reference taken: for what reads a few words of it (ntsync). */
+int lkd_fd_peek(lkd_task *t, const int *fds, unsigned n, int (*fn)(lkd_fdobj *o, unsigned i, void *arg), void *arg);
 /* Close fd. Returns 0 or -LX_EBADF. The host fd is closed when the last reference to the object goes. */
 int lkd_fd_close(lkd_task *t, int fd);
 /* dup/dup2/dup3/F_DUPFD(_CLOEXEC): newfd < 0 means "lowest free >= min_fd". Returns the new fd or -errno. */
