@@ -59,6 +59,7 @@ struct GuestThread {
   unsigned RaceCount {};
   std::atomic<bool> InLkd {false};         // inside lkd_syscall/lkd_signal_next: LKD checks pending signals on its way out
   uint64_t FaultErr {}, FaultTrapNo {}, FaultAddr {}; // sigcontext err/trapno/cr2 of the pending synchronous fault
+  int FaultSignal {}; // the signal of that fault, 0 when none is pending
   bool PendingIa32Syscall {}; // an int $0x80 to serve at the kick safe point (Ia32Syscall.cpp)
   // Profile (FEXDARWIN_PROFILE): system calls of this thread, in all and per number. SysNr holds the counts of each
   // number, then their nanoseconds inside LKD; the thread allocates it on its first profiled call.
