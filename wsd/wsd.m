@@ -18,6 +18,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <notify.h>
 #include <signal.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
@@ -564,12 +565,30 @@ static void sync_cursor(void) {
   apply_cursor();
 }
 
+/* Obelisk's game overlay (its Shift+Tab panel over the game, not an overlay plane) is not an app the user left wsd
+ * for. Before it takes the keyboard, Obelisk names the app it covers in the state of a Darwin notification
+ * (PROTOCOL.md, "Application"). Covered, wsd keeps its windows at their levels and does not tell its clients
+ * (EV_APP_DEACTIVATED): a game in exclusive fullscreen stays in view, where it minimizes itself behind another app.
+ * The key window resigns all the same, which gives the pointer and the held keys back (-windowDidResignKey:). */
+#define OVERLAY_NOTIFICATION "com.zagrios.obelisk.overlay"
+static int g_overlay_token = NOTIFY_TOKEN_INVALID;
+static BOOL g_under_overlay; /* wsd resigned for the overlay: its levels and its clients are as when it was active */
+
+static BOOL covered_by_overlay(void) {
+  uint64_t state = 0;
+  if (notify_get_state(g_overlay_token, &state) != NOTIFY_STATUS_OK) return NO;
+  pid_t obelisk = (pid_t)(state >> 32);
+  /* a state Obelisk left as it died covers nothing */
+  return (pid_t)(uint32_t)state == getpid() && obelisk > 0 && (!kill(obelisk, 0) || errno == EPERM);
+}
+
 /* The levels of wsd's windows on the active Space, set as Wine's Mac driver sets them (-[WineApplicationController
  * adjustWindowLevels:]): back to front in the window server's order, each window takes the level its own state asks
  * for (-levelForActive:) and at least the level of every window behind it, so that a window in front of a fullscreen
  * one (a dialog, a crash box) rises with it instead of hiding under it, and topmost windows stay above all others.
  * Windows on other Spaces keep theirs until that Space is the active one. */
 static void adjust_levels(BOOL active) {
+  if (g_under_overlay) active = YES;
   NSMutableDictionary<NSNumber *, WsdWindow *> *byNumber = [NSMutableDictionary dictionary];
   for (WsdClient *c in g_clients)
     for (WsdWindow *w in c.windows.allValues)
@@ -2355,6 +2374,20 @@ static BOOL session_ending(void) {
 /* A logout, restart or shutdown leaves the game the time to close */
 #define SESSION_END_WAIT (30 * NSEC_PER_SEC)
 
+static void tell_deactivated(void) {
+  for (WsdClient *c in g_clients) [c send:WSD_EV_APP_DEACTIVATED payload:NULL len:0 extra:nil];
+}
+
+/* Obelisk's overlay closed and left wsd behind, or Obelisk ended under it: wsd goes to the background as it would
+ * have when it resigned. */
+static void overlay_left(void) {
+  if (!g_under_overlay || covered_by_overlay()) return;
+  g_under_overlay = NO;
+  if (NSApp.active) return;
+  adjust_levels(NO);
+  tell_deactivated();
+}
+
 /* Quit (Cmd-Q, the Dock) asks the game to close its windows, as the close button does, instead of ending the server
  * under a running game (which then lost its windows and input but kept running); whoever started the game ends the
  * server after it. Without any window, Quit ends the server. */
@@ -2392,23 +2425,26 @@ static BOOL session_ending(void) {
 }
 /* The windows above the menu bar (fullscreen, and those in front of one) come down as wsd resigns, before the other
  * app's windows come to the front (Wine's Mac driver also does it in -applicationWillResignActive:), and go back up
- * once wsd is active again. */
+ * once wsd is active again. They stay up under Obelisk's game overlay (see OVERLAY_NOTIFICATION). */
 - (void)applicationWillResignActive:(NSNotification *)n {
+  g_under_overlay = covered_by_overlay();
   adjust_levels(NO);
 }
 /* The game goes to the background as it does on Windows: its client puts the desktop in the foreground, as Wine's Mac
  * driver does on the same notification (APP_DEACTIVATED, macdrv_app_deactivated), and the game gets WM_ACTIVATEAPP
  * (it may pause, mute or minimize itself). Wine kept the game in the foreground until then, whatever app the user
  * was in. On request, wineobelisk.drv may keep a fullscreen game in the foreground instead; its window is no longer key
- * all the same, so the game does not take the user's pointer (see WSD_RELATIVE_MOUSE). */
+ * all the same, so the game does not take the user's pointer (see WSD_RELATIVE_MOUSE). Under Obelisk's game overlay
+ * the client is not told at all. */
 - (void)applicationDidResignActive:(NSNotification *)n {
-  for (WsdClient *c in g_clients) [c send:WSD_EV_APP_DEACTIVATED payload:NULL len:0 extra:nil];
+  if (!g_under_overlay) tell_deactivated();
 }
 - (BOOL)applicationShouldHandleReopen:(NSApplication *)app hasVisibleWindows:(BOOL)flag {
   unminimize_if_none_visible();
   return YES;
 }
 - (void)applicationDidBecomeActive:(NSNotification *)n {
+  g_under_overlay = NO;
   if (g_ever_active) unminimize_if_none_visible();
   g_ever_active = YES;
   WsdWindow *w = g_focus_wanted;
@@ -2567,6 +2603,15 @@ int main(int argc, char **argv) {
                                                        queue:nil usingBlock:^(NSNotification *note) {
       LOG("application quit requested (Dock or menu), restoring input state");
       restore_input_state();
+    }];
+
+    notify_register_dispatch(OVERLAY_NOTIFICATION, &g_overlay_token, dispatch_get_main_queue(), ^(int token) {
+      overlay_left();
+    });
+    [NSWorkspace.sharedWorkspace.notificationCenter addObserverForName:NSWorkspaceDidTerminateApplicationNotification
+                                                                object:nil queue:NSOperationQueue.mainQueue
+                                                            usingBlock:^(NSNotification *note) {
+      overlay_left();
     }];
 
     /* windows on the Space just shown may have kept a level of when wsd was active (adjust_levels) */

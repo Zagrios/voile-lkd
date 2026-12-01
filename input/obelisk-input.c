@@ -20,6 +20,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <notify.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdio.h>
@@ -149,6 +150,29 @@ static void read_state(struct gamepad *g, struct si_ev_state *state) {
   for (int a = 0; a < SI_AXIS_COUNT; a++) state->axes[a] = SDL_GetGamepadAxis(g->pad, (SDL_GamepadAxis)a);
 }
 
+/* Obelisk's game overlay is open over a game, as the state of its notification says (wsd/PROTOCOL.md, "Application").
+ * The game is not told that it lost the keyboard, so it would go on reading the gamepad the player holds: its gamepads
+ * are at rest for it until the overlay closes. */
+static int overlay_token = NOTIFY_TOKEN_INVALID;
+static int overlay_open;
+
+static int read_overlay_open(void) {
+  uint64_t state = 0;
+  if (notify_get_state(overlay_token, &state) != NOTIFY_STATUS_OK || !(uint32_t)state) return 0;
+  pid_t obelisk = (pid_t)(state >> 32);
+  return obelisk > 0 && (!kill(obelisk, 0) || errno == EPERM);
+}
+
+/* The gamepad's state as the clients get it. */
+static struct si_ev_state shown_state(const struct gamepad *g) {
+  struct si_ev_state state = g->state;
+  if (overlay_open) {
+    state.buttons = 0;
+    memset(state.axes, 0, sizeof(state.axes));
+  }
+  return state;
+}
+
 static void gamepad_added(SDL_JoystickID which) {
   if (find_gamepad(which)) return;
   struct gamepad *g = NULL;
@@ -179,7 +203,7 @@ static void gamepad_added(SDL_JoystickID which) {
   snprintf(a->name, sizeof(a->name), "%s", name ? name : "Gamepad");
   snprintf(a->serial, sizeof(a->serial), "%s", serial ? serial : "");
   read_state(g, &g->state);
-  g->sent = g->state;
+  g->sent = shown_state(g);
   LOG("gamepad %u added: %s %04x:%04x%s", which, a->name, a->vendor, a->product,
       g->caps & SI_CAP_RUMBLE ? ", rumble" : "");
   broadcast(SI_EV_ADDED, a, sizeof(*a));
@@ -198,10 +222,32 @@ static void gamepad_removed(SDL_JoystickID which) {
 
 /* Sends the gamepad's state when it differs from what the clients have. */
 static void send_state(struct gamepad *g) {
+  struct si_ev_state state = shown_state(g);
   g->axes_moved = 0;
-  if (!memcmp(&g->state, &g->sent, sizeof(g->state))) return;
-  g->sent = g->state;
+  if (!memcmp(&state, &g->sent, sizeof(state))) return;
+  g->sent = state;
   broadcast(SI_EV_STATE, &g->sent, sizeof(g->sent));
+}
+
+/* Whether what runs every `ms` at most is due: `last` keeps when it last ran. */
+static int due(Uint64 *last, Uint64 ms) {
+  Uint64 now = SDL_GetTicks();
+  if (*last && now - *last < ms) return 0;
+  *last = now;
+  return 1;
+}
+
+/* The overlay opened or closed: the clients get the gamepads at rest, or as the player holds them. The state is read
+ * ten times a second: Obelisk does not post each of its changes. */
+static void follow_overlay(void) {
+  static Uint64 last;
+  if (!due(&last, 100)) return;
+  int open = read_overlay_open();
+  if (open == overlay_open) return;
+  overlay_open = open;
+  LOG("Obelisk's overlay %s: gamepads %s", open ? "opened" : "closed", open ? "at rest for the game" : "back to the game");
+  for (int i = 0; i < MAX_GAMEPADS; i++)
+    if (gamepads[i].pad) send_state(&gamepads[i]);
 }
 
 /* The player is there. macOS counts keyboard and pointer events as activity, not a gamepad's reports, and Windows
@@ -212,9 +258,7 @@ static void send_state(struct gamepad *g) {
 static void declare_activity(void) {
   static Uint64 last;
   static IOPMAssertionID assertion = kIOPMNullAssertionID;
-  Uint64 now = SDL_GetTicks();
-  if (last && now - last < 5000) return;
-  last = now;
+  if (!due(&last, 5000)) return;
   IOPMAssertionDeclareUserActivity(CFSTR("Gamepad input"), kIOPMUserActiveLocal, &assertion);
 }
 
@@ -350,6 +394,7 @@ int main(int argc, char **argv) {
   int game_controller = monitoring != kIOHIDAccessTypeGranted;
   if (!game_controller) SDL_SetHint(SDL_HINT_JOYSTICK_MFI, "0");
   if (!SDL_Init(SDL_INIT_GAMEPAD)) { LOG("SDL_Init: %s", SDL_GetError()); unlink(path); return 1; }
+  notify_register_check("com.zagrios.obelisk.overlay", &overlay_token);
   /* Touchpads are not served. The joystick events must stay: SDL makes the gamepad events from them. */
   SDL_SetEventEnabled(SDL_EVENT_GAMEPAD_TOUCHPAD_DOWN, false);
   SDL_SetEventEnabled(SDL_EVENT_GAMEPAD_TOUCHPAD_MOTION, false);
@@ -387,6 +432,7 @@ int main(int argc, char **argv) {
       else gamepad_event(&ev);
     }
     send_axis_moves();
+    follow_overlay();
   }
 
   if (quit_signal) LOG("signal %d, exiting", (int)quit_signal);
