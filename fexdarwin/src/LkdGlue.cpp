@@ -491,10 +491,9 @@ int FrameBuild(lkd_task* t, const lkd_delivery* D) {
   // The CPU pushes RF (resume flag) for a fault, so that the faulting instruction can run again without its breakpoint,
   // and Linux puts that image in the frame; a trap (#DB, #BP, #OF) or an asynchronous signal leaves it clear. Wine hands
   // it to exception handlers in CONTEXT.EFlags, where some anti-cheat code checks it.
-  constexpr uint32_t RF = 1u << 16;
   const bool Fault = T->FaultSignal == D->signo && T->FaultTrapNo != Linux::TRAP_DB && T->FaultTrapNo != Linux::TRAP_BP &&
                      T->FaultTrapNo != Linux::TRAP_OF;
-  const uint32_t EFlags = (GuestEflags(Th) & ~RF) | (Fault ? RF : 0);
+  const uint32_t EFlags = (GuestEflags(Th) & ~GUEST_EFLAGS_RF) | (Fault ? GUEST_EFLAGS_RF : 0);
   const uint64_t InterruptedSp = St.gregs[X::REG_RSP];
   uint64_t Sp = D->use_altstack ? D->altstack.ss_sp + D->altstack.ss_size : InterruptedSp - 128; // red zone
   Sp -= sizeof(Linux::XState);
@@ -571,7 +570,7 @@ int FrameRestore(lkd_task* t, uint64_t* SavedMask, struct lx_stack_t* SavedStack
   LoadGuestCodeSegments(St, Sc.cs);
   // RF from a fault's frame is spent on the instruction it returns to: FEX has no instruction breakpoints for it to hold
   // back, and the CPU clears it after that instruction, so it must not stay in the flags PUSHF and later frames read.
-  G->CTX->SetFlagsFromCompactedEFLAGS(Th, static_cast<uint32_t>(Sc.eflags) & ~(1u << 16));
+  G->CTX->SetFlagsFromCompactedEFLAGS(Th, static_cast<uint32_t>(Sc.eflags) & ~GUEST_EFLAGS_RF);
   if (Sc.fpstate) RestoreGuestFpState(Th, &Xs);
   *SavedMask = Fr.uc.uc_sigmask;
   SavedStack->ss_sp = Fr.uc.uc_stack.Sp;

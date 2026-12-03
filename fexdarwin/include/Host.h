@@ -111,6 +111,9 @@ inline uint32_t GuestEflags(FEXCore::Core::InternalThreadState* Th) {
   return (G->CTX->ReconstructCompactedEFLAGS(Th, false, nullptr, 0) & Defined) | 0x2;
 }
 
+// RF, the resume flag, in that image.
+constexpr uint32_t GUEST_EFLAGS_RF = 1u << FEXCore::X86State::RFLAG_RF_LOC;
+
 // Linux x86-64 user selectors (arch/x86/include/asm/segment.h): 32-bit code, data and 64-bit code are GDT entries 4, 5
 // and 6, with RPL 3; entry 15 is the per-CPU segment of the vDSO's getcpu.
 constexpr uint16_t GUEST_USER32_CS = (4 << 3) | 3, GUEST_USER_DS = (5 << 3) | 3, GUEST_USER_CS = (6 << 3) | 3,
