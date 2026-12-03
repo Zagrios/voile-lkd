@@ -488,7 +488,12 @@ int FrameBuild(lkd_task* t, const lkd_delivery* D) {
   CancelGuardStep(T);
   auto* Th = T->State;
   auto& St = Th->CurrentFrame->State;
-  const uint32_t EFlags = GuestEflags(Th);
+  // The CPU pushes RF (resume flag) for a fault, so that the faulting instruction can run again without its breakpoint,
+  // and Linux puts that image in the frame; a trap (#DB, #BP, #OF) or an asynchronous signal leaves it clear. Wine hands
+  // it to exception handlers in CONTEXT.EFlags, where some anti-cheat code checks it.
+  const bool Fault = T->FaultSignal == D->signo && T->FaultTrapNo != Linux::TRAP_DB && T->FaultTrapNo != Linux::TRAP_BP &&
+                     T->FaultTrapNo != Linux::TRAP_OF;
+  const uint32_t EFlags = (GuestEflags(Th) & ~GUEST_EFLAGS_RF) | (Fault ? GUEST_EFLAGS_RF : 0);
   const uint64_t InterruptedSp = St.gregs[X::REG_RSP];
   uint64_t Sp = D->use_altstack ? D->altstack.ss_sp + D->altstack.ss_size : InterruptedSp - 128; // red zone
   Sp -= sizeof(Linux::XState);
@@ -542,6 +547,7 @@ int FrameBuild(lkd_task* t, const lkd_delivery* D) {
   ResetGuestFpForHandler(Th);
   T->SyscallSetsRip = true;
   T->FaultErr = T->FaultTrapNo = T->FaultAddr = 0;
+  T->FaultSignal = 0;
   return 0;
 }
 
@@ -562,7 +568,9 @@ int FrameRestore(lkd_task* t, uint64_t* SavedMask, struct lx_stack_t* SavedStack
   St.rip = Sc.rip;
   // CS comes from the frame too, so a handler can resume 32-bit code (restore_sigcontext).
   LoadGuestCodeSegments(St, Sc.cs);
-  G->CTX->SetFlagsFromCompactedEFLAGS(Th, static_cast<uint32_t>(Sc.eflags));
+  // RF from a fault's frame is spent on the instruction it returns to: FEX has no instruction breakpoints for it to hold
+  // back, and the CPU clears it after that instruction, so it must not stay in the flags PUSHF and later frames read.
+  G->CTX->SetFlagsFromCompactedEFLAGS(Th, static_cast<uint32_t>(Sc.eflags) & ~GUEST_EFLAGS_RF);
   if (Sc.fpstate) RestoreGuestFpState(Th, &Xs);
   *SavedMask = Fr.uc.uc_sigmask;
   SavedStack->ss_sp = Fr.uc.uc_stack.Sp;
@@ -611,6 +619,7 @@ int ExecImage(lkd_task* t, const struct lkd_exec_image* Img) {
   ResetGuestFpForHandler(Th); // FCW 0x37f, MXCSR 0x1f80, clean x87/SSE/AVX registers
   St.callret_sp = reinterpret_cast<uint64_t>(Th->CallRetStackBase) + FEXCore::Core::InternalThreadState::CALLRET_STACK_SIZE / 4;
   T->FaultErr = T->FaultTrapNo = T->FaultAddr = 0;
+  T->FaultSignal = 0;
   T->SyscallSetsRip = true;
   return 0;
 }

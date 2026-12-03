@@ -116,6 +116,7 @@ bool DarwinSignalDelegator::DeliverGuestSignal(GuestThread* T, ucontext_t* Uc, c
       T->FaultErr = F.Err;
       T->FaultTrapNo = F.TrapNo;
       T->FaultAddr = F.Addr;
+      T->FaultSignal = F.Signal;
       lkd_fault(T->Task, F.Signal, F.SiCode, F.Addr, F.Err, F.TrapNo);
     }
     Frame->SynchronousFaultData.FaultToTopAndGeneratedException = false;
