@@ -7,6 +7,7 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <string.h>
+#include <sys/event.h>
 #include <sys/select.h>
 #include <time.h>
 #include <unistd.h>
@@ -26,7 +27,8 @@ int64_t lkd_host_mono_ns(void)
 
 /* macOS 27.2.1 on an M5 Pro, MEASURED with return values checked: poll() with a zero timeout takes 6 to 10 us when
  * nothing is ready, kevent() 12 us, select() 0.18 us; all three 0.2 to 0.35 us when something is. So select() answers
- * first, and poll() only says what. -1 when select cannot tell (a bad descriptor, a huge one): ask poll(). */
+ * first, and poll() only says what. -1 when select cannot tell (a bad descriptor, a huge one, out-of-band data that
+ * makes a descriptor neither readable nor writable): ask poll(). */
 #define SEL_MAX 65536
 static int select_any(const struct pollfd *fds, unsigned n)
 {
@@ -42,6 +44,7 @@ static int select_any(const struct pollfd *fds, unsigned n)
     for (unsigned i = 0; i < n; i++) {
         int fd = fds[i].fd;
         if (fd < 0) continue;
+        if (fds[i].events & (POLLPRI | POLLRDBAND)) return -1;
         /* whatever is asked: a hang-up or an error, which poll always reports, makes the descriptor readable or
          * writable, and a descriptor polled for nothing else then goes through poll() more often than it needs */
         if (fds[i].events & (POLLOUT | POLLWRNORM | POLLWRBAND)) { w[fd / 32] |= 1u << (fd % 32); any_w = 1; }
@@ -60,10 +63,12 @@ int lkd_poll0(struct pollfd *fds, unsigned n)
     return poll(fds, n, 0);
 }
 
-int lkd_readable0(int fd)
+int lkd_kevent0(int kq, struct kevent *out, int n)
 {
-    struct pollfd p = { .fd = fd, .events = POLLIN, .revents = 0 };
-    return select_any(&p, 1) != 0;
+    struct pollfd p = { .fd = kq, .events = POLLIN, .revents = 0 };
+    if (!select_any(&p, 1)) return 0;
+    struct timespec zero = { 0, 0 };
+    return kevent(kq, NULL, 0, out, n, &zero);
 }
 
 void lkd_task_wake(lkd_task *t)

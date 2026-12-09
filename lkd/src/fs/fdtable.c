@@ -72,6 +72,15 @@ static void mark_free(lkd_fdtable *tab, int fd)
     if (fd < tab->next_fd) tab->next_fd = fd;
 }
 
+static void tab_free(lkd_fdtable *tab)
+{
+    pthread_mutex_destroy(&tab->lock);
+    free(arr(tab));
+    free(tab->readers);
+    free(tab->used);
+    free(tab);
+}
+
 static lkd_fdtable *tab_new(int cap)
 {
     lkd_fdtable *tab = calloc(1, sizeof *tab);
@@ -82,24 +91,11 @@ static lkd_fdtable *tab_new(int cap)
     if (posix_memalign((void **)&tab->readers, 128, FD_READERS * sizeof *tab->readers)) tab->readers = NULL;
     atomic_init(&tab->a, arr_new(cap));
     if (!tab->used || !tab->readers || !arr(tab)) {
-        pthread_mutex_destroy(&tab->lock);
-        free(arr(tab));
-        free(tab->readers);
-        free(tab->used);
-        free(tab);
+        tab_free(tab);
         return NULL;
     }
     memset(tab->readers, 0, FD_READERS * sizeof *tab->readers);
     return tab;
-}
-
-static void tab_free(lkd_fdtable *tab)
-{
-    pthread_mutex_destroy(&tab->lock);
-    free(arr(tab));
-    free(tab->readers);
-    free(tab->used);
-    free(tab);
 }
 
 static pthread_mutex_t g_tables_lock = PTHREAD_MUTEX_INITIALIZER;

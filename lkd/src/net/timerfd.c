@@ -58,8 +58,7 @@ static void tfd_arm_host(struct tfd *d)
 static void tfd_drain_host(struct tfd *d)
 {
     struct kevent out;
-    struct timespec z = { 0, 0 };
-    while (lkd_readable0(d->kq) && kevent(d->kq, NULL, 0, &out, 1, &z) > 0) { }
+    while (lkd_kevent0(d->kq, &out, 1) > 0) { }
 }
 
 /* Expirations due now (without consuming). */

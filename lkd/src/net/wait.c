@@ -242,7 +242,7 @@ static int64_t do_poll(lkd_task *t, uint64_t ufds, uint64_t nfds, int64_t deadli
         }
     }
     /* First pass without sleeping: one zero-timeout host poll for the whole set. */
-    if (nh && poll(hp, nh, 0) < 0) { ret = LKD_HOST_ERR(); goto out; }
+    if (nh && lkd_poll0(hp, nh) < 0) { ret = LKD_HOST_ERR(); goto out; }
     for (;;) {
         int count = 0;
         for (uint64_t i = 0; i < nfds; i++) {
@@ -264,7 +264,7 @@ static int64_t do_poll(lkd_task *t, uint64_t ufds, uint64_t nfds, int64_t deadli
         if (w < 0) { ret = w; break; }
         if (w == 0) {
             /* Timed out: re-evaluate once more (objects without host readiness), then return. */
-            if (nh && poll(hp, nh, 0) < 0) { ret = LKD_HOST_ERR(); break; }
+            if (nh && lkd_poll0(hp, nh) < 0) { ret = LKD_HOST_ERR(); break; }
             deadline = 0;
         }
     }
@@ -393,7 +393,7 @@ static int64_t do_select(lkd_task *t, int n, uint64_t inp, uint64_t outp, uint64
             pe[fd].widx = (int)nh++;
         }
     }
-    if (nh && poll(hp, nh, 0) < 0) { ret = LKD_HOST_ERR(); goto done; }
+    if (nh && lkd_poll0(hp, nh) < 0) { ret = LKD_HOST_ERR(); goto done; }
     for (;;) {
         int count = 0;
         memset(rin, 0, nb); memset(rout, 0, nb); memset(rex, 0, nb);
@@ -415,7 +415,7 @@ static int64_t do_select(lkd_task *t, int n, uint64_t inp, uint64_t outp, uint64
         if (w == -LX_ERESTARTSYS) { ret = -LX_ERESTARTNOHAND; break; }
         if (w < 0) { ret = w; break; }
         if (w == 0) {
-            if (nh && poll(hp, nh, 0) < 0) { ret = LKD_HOST_ERR(); break; }
+            if (nh && lkd_poll0(hp, nh) < 0) { ret = LKD_HOST_ERR(); break; }
             deadline = 0;
         }
     }

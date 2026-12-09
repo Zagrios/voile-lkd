@@ -269,11 +269,6 @@ static struct fx_sleeper *sleeper_of(struct fx_tab *T, const struct fx_entry *e)
     return (struct fx_sleeper *)(uintptr_t)e->sleeper;
 }
 
-/* Set the waking index (first waker wins). Returns 1 when the sleeper sleeps or may be about to: the caller then
- * calls sleeper_kick, preferably once it released its locks. The word may be reused by then: a stray kick only makes
- * its owner look again. Called with the entry's bucket lock held: the owner unqueues under it before it returns. */
-static int sleeper_set(struct fx_sleeper *s, uint32_t value) { return sig_sleeper_give(s, value) > 0; }
-
 /* -1 when a waker came first, else sets the value: 1 when the sleeper must be kicked, 0 when it does not sleep yet. */
 int sig_sleeper_give(struct fx_sleeper *s, uint32_t value)
 {
@@ -292,49 +287,54 @@ static void sleeper_kick(struct fx_sleeper *s)
                                 s->shared ? OS_SYNC_WAKE_BY_ADDRESS_SHARED : OS_SYNC_WAKE_BY_ADDRESS_NONE);
 }
 
-static void sleeper_wake(struct fx_sleeper *s, uint32_t value)
+/* Gives s the value (sig_sleeper_give, first waker wins) and, when it sleeps, kicks it: in sig_kicks_run once the
+ * caller released its locks, or at once when k is NULL or full. The word may be reused by then: a stray kick only
+ * makes its owner look again. Called with the lock that the owner unqueues under, which keeps the sleeper alive. */
+int sig_kicks_add(struct sig_kicks *k, struct fx_sleeper *s, uint32_t value)
 {
-    if (sleeper_set(s, value)) sleeper_kick(s);
+    int r = sig_sleeper_give(s, value);
+    if (r > 0) {
+        if (k && k->n < SIG_KICKS) k->s[k->n++] = s;
+        else sleeper_kick(s);
+    }
+    return r;
 }
 
-/* Sleepers to kick once the bucket lock is released; more than fit are kicked at once. */
-#define FX_KICKS 16
-struct fx_kicks { int n; struct fx_sleeper *s[FX_KICKS]; };
-
-static void kicks_add(struct fx_kicks *k, struct fx_sleeper *s, uint32_t value)
-{
-    if (!sleeper_set(s, value)) return;
-    if (k && k->n < FX_KICKS) k->s[k->n++] = s;
-    else sleeper_kick(s);
-}
-
-static void kicks_run(struct fx_kicks *k)
+void sig_kicks_run(struct sig_kicks *k)
 {
     for (int i = 0; i < k->n; i++) sleeper_kick(k->s[i]);
 }
 
-/* ---- shared sleepers for other waits of the family (ntsync.c) ---------------------------------- */
-
-static int fx_sleep(lkd_task *t, struct fx_sleeper *s, int64_t deadline);
-
-struct fx_sleeper *sig_shared_sleeper_get(lkd_task *t)
+/* The sleeper of a wait, with no value: a slot of the shared file for a wait on a shared key, else the task's own.
+ * NULL when the shared file has no free slot. */
+static struct fx_sleeper *sleeper_for(lkd_task *t, int shared)
 {
-    if (!shm_tab()) return NULL;
-    struct fx_sleeper *s = shm_sleeper_alloc();
-    if (!s) return NULL;
-    s->shared = 1;
+    struct fx_sleeper *s;
+    if (shared) {
+        if (!shm_tab() || !(s = shm_sleeper_alloc())) return NULL;
+        s->shared = 1;
+    } else {
+        s = &sig_task_ready(t)->fx_own;
+        sig_shared_sleeper_rearm(s);
+    }
     s->host_pid = (int32_t)mypid();
     s->tid = t->tid;
     s->task = (uint64_t)(uintptr_t)t;
     return s;
 }
 
+/* ---- shared sleepers for other waits of the family (ntsync.c) ---------------------------------- */
+
+static int fx_sleep(lkd_task *t, struct fx_sleeper *s, int64_t deadline);
+
+struct fx_sleeper *sig_shared_sleeper_get(lkd_task *t) { return sleeper_for(t, 1); }
+
 uint32_t sig_shared_sleeper_index(struct fx_sleeper *s) { return (uint32_t)(s - g_shm->s) + 1; }
 
 void sig_shared_sleeper_wake(uint32_t index)
 {
     if (!index || index > FX_SHM_SLEEPERS || !shm_tab()) return;
-    sleeper_wake(&g_shm->s[index - 1], 1);
+    (void)sig_kicks_add(NULL, &g_shm->s[index - 1], 1);
 }
 
 int sig_shared_sleep(lkd_task *t, struct fx_sleeper *s, int64_t deadline) { return fx_sleep(t, s, deadline); }
@@ -342,8 +342,6 @@ int sig_shared_sleep(lkd_task *t, struct fx_sleeper *s, int64_t deadline) { retu
 void sig_shared_sleeper_put(struct fx_sleeper *s) { atomic_store(&s->used, 0); }
 
 void sig_shared_sleeper_rearm(struct fx_sleeper *s) { atomic_fetch_and(&s->word, 0xffffffff00000000ull); }
-
-void sig_sleeper_kick(struct fx_sleeper *s) { sleeper_kick(s); }
 
 void sig_spin_lock(_Atomic uint32_t *l) { spin_lock(l); }
 void sig_spin_unlock(_Atomic uint32_t *l) { spin_unlock(l); }
@@ -398,7 +396,7 @@ static int key_match(const struct fx_entry *e, const struct lkd_futex_key *k)
 /* Dequeue and wake up to nr matching waiters (bitset filter; PI waiters are an error: -EINVAL).
  * nr <= 0 still wakes one (futex_wake: "++ret >= nr_wake"). Bucket locked by the caller. */
 static int wake_locked(struct fx_tab *T, uint32_t b, const struct lkd_futex_key *k, int nr, uint32_t bitset,
-                       int use_bitset, struct fx_kicks *kicks)
+                       int use_bitset, struct sig_kicks *kicks)
 {
     int ret = 0;
     uint32_t i = T->b[b].head;
@@ -410,7 +408,7 @@ static int wake_locked(struct fx_tab *T, uint32_t b, const struct lkd_futex_key 
             if (!use_bitset || (e->bitset & bitset)) {
                 list_remove(T, i);
                 e->state = FXS_WOKEN;
-                kicks_add(kicks, sleeper_of(T, e), e->vec + 1);
+                (void)sig_kicks_add(kicks, sleeper_of(T, e), e->vec + 1);
                 if (++ret >= nr) break;
             }
         }
@@ -441,10 +439,9 @@ static int fx_sleep(lkd_task *t, struct fx_sleeper *s, int64_t deadline)
 {
     struct sig_task *st = sig_task_ready(t);
     atomic_store(&st->fx, s);
-    uint64_t w = atomic_load(&s->word);
     int r;
     for (;;) {
-        w = atomic_load(&s->word);
+        uint64_t w = atomic_load(&s->word);
         if ((uint32_t)w & ~FX_ASLEEP) { r = 1; break; }
         if (lkd_sig_interrupted(t)) { r = -1; break; }
         int64_t now = lkd_host_mono_ns();
@@ -463,8 +460,6 @@ static int fx_sleep(lkd_task *t, struct fx_sleeper *s, int64_t deadline)
     if (r != 1) atomic_fetch_and(&s->word, ~(uint64_t)FX_ASLEEP);
     return r;
 }
-
-int sig_fx_sleep(lkd_task *t, struct fx_sleeper *s, int64_t deadline) { return fx_sleep(t, s, deadline); }
 
 /* ---- waits ------------------------------------------------------------------------------------ */
 
@@ -493,8 +488,6 @@ static int unqueue(struct fx_tab *T, uint32_t idx)
     }
 }
 
-static struct fx_sleeper *private_sleeper(lkd_task *t) { return &sig_task_ready(t)->fx_own; }
-
 /* futex_wait_multiple: queue every futex, compare its value under its bucket lock, sleep. Returns the
  * index of a woken futex (>= 0), -EAGAIN, -ETIMEDOUT, -ERESTARTSYS (interrupted), -EFAULT, -EINVAL,
  * -ENOMEM. */
@@ -510,20 +503,8 @@ static int64_t wait_multi(lkd_task *t, struct fx_w *w, int n, int64_t deadline)
         w[i].idx = 0;
         any_shared |= w[i].T->shared;
     }
-    struct fx_sleeper *s;
-    if (any_shared) {
-        if (!shm_tab()) return -LX_ENOMEM;
-        s = shm_sleeper_alloc();
-        if (!s) return -LX_ENOMEM;
-        s->shared = 1;
-    } else {
-        s = private_sleeper(t);
-        s->shared = 0;
-        atomic_fetch_and(&s->word, 0xffffffff00000000ull);
-    }
-    s->host_pid = (int32_t)mypid();
-    s->tid = t->tid;
-    s->task = (uint64_t)(uintptr_t)t;
+    struct fx_sleeper *s = sleeper_for(t, any_shared);
+    if (!s) return -LX_ENOMEM;
 
     int64_t ret = 0;
     int queued = 0;
@@ -643,11 +624,12 @@ static int64_t do_wake(lkd_task *t, uint64_t uaddr, int private_hint, int nr, ui
      * bucket, so a waker that stores the word and then reads a zero count could miss a waiter that read
      * the old value (lost wake-up, MESURE: test_sig_futex mutex_contention hung about once in 20 runs).
      * Linux counts the waiter before reading the word (futex_q_lock: hb_waiters_inc then smp_mb). */
-    struct fx_kicks kicks = { 0 };
+    struct sig_kicks kicks;
+    kicks.n = 0;
     bucket_lock(T, b);
     int r = wake_locked(T, b, &k, nr, bitset, 1, &kicks);
     bucket_unlock(T, b);
-    kicks_run(&kicks);
+    sig_kicks_run(&kicks);
     return r;
 }
 
@@ -681,7 +663,7 @@ static int64_t do_requeue(lkd_task *t, uint64_t u1, int ph1, uint64_t u2, int ph
                  * processes: such a waiter is woken instead (a spurious wakeup futex users allow). */
                 list_remove(T1, i);
                 en->state = FXS_WOKEN;
-                sleeper_wake(sleeper_of(T1, en), en->vec + 1);
+                (void)sig_kicks_add(NULL, sleeper_of(T1, en), en->vec + 1);
             } else {
                 list_remove(T1, i);
                 en->key_kind = k2.kind;
@@ -801,12 +783,8 @@ static int64_t do_lock_pi(lkd_task *t, uint64_t uaddr, int ph, int64_t deadline,
         break;
     }
     /* queue as a PI waiter and sleep until the owner hands the lock over */
-    struct fx_sleeper *s;
-    if (T->shared) { s = shm_sleeper_alloc(); if (!s) return -LX_ENOMEM; s->shared = 1; }
-    else { s = private_sleeper(t); atomic_fetch_and(&s->word, 0xffffffff00000000ull); }
-    s->host_pid = (int32_t)mypid();
-    s->tid = t->tid;
-    s->task = (uint64_t)(uintptr_t)t;
+    struct fx_sleeper *s = sleeper_for(t, T->shared);
+    if (!s) return -LX_ENOMEM;
     uint32_t idx = entry_alloc(T);
     if (!idx) { if (T->shared) atomic_store(&s->used, 0); return -LX_ENOMEM; }
     struct fx_entry *en = &T->e[idx - 1];
@@ -832,7 +810,7 @@ static int64_t do_lock_pi(lkd_task *t, uint64_t uaddr, int ph, int64_t deadline,
             if (c != 0) { bucket_unlock(T, b); if (c < 0) { ret = c; break; } continue; }
         }
         en->state = FXS_QUEUED;
-        atomic_store(&s->word, atomic_load(&s->word) & 0xffffffff00000000ull);
+        sig_shared_sleeper_rearm(s);
         list_append(T, b, idx);
         bucket_unlock(T, b);
         int r = fx_sleep(t, s, deadline);
@@ -864,7 +842,7 @@ static int pi_handoff_locked(struct fx_tab *T, uint32_t b, const struct lkd_fute
         if (c != 0) { *err = c < 0 ? c : -LX_EAGAIN; return 0; }
         list_remove(T, i);
         en->state = FXS_OWNER;
-        sleeper_wake(sleeper_of(T, en), en->vec + 1);
+        (void)sig_kicks_add(NULL, sleeper_of(T, en), en->vec + 1);
         return 1;
     }
     return 0;

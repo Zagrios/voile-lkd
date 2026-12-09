@@ -103,11 +103,14 @@ int sig_shared_sleep(lkd_task *t, struct fx_sleeper *s, int64_t deadline);
 void sig_shared_sleeper_put(struct fx_sleeper *s);
 /* Forget a wake, keep the ring count: the owner sleeps again on s. The caller knows the wake was stray. */
 void sig_shared_sleeper_rearm(struct fx_sleeper *s);
-/* A sleeper in shared memory of its own (ntsync.c): set gives it a value and says whether to kick it, sleep waits for
- * one, as sig_shared_sleep does. */
+/* A sleeper in shared memory of its own (ntsync.c) sleeps with sig_shared_sleep too. give sets its value if no waker
+ * came first: -1 one did, 1 the sleeper must be kicked, 0 it does not sleep yet. sig_kicks_add gives and keeps the
+ * kick for sig_kicks_run, which the caller calls once it released its locks (at once when k is NULL or full). */
 int sig_sleeper_give(struct fx_sleeper *s, uint32_t value);
-void sig_sleeper_kick(struct fx_sleeper *s);
-int sig_fx_sleep(lkd_task *t, struct fx_sleeper *s, int64_t deadline);
+#define SIG_KICKS 64
+struct sig_kicks { int n; struct fx_sleeper *s[SIG_KICKS]; };
+int sig_kicks_add(struct sig_kicks *k, struct fx_sleeper *s, uint32_t value);
+void sig_kicks_run(struct sig_kicks *k);
 void sig_spin_lock(_Atomic uint32_t *l);
 void sig_spin_unlock(_Atomic uint32_t *l);
 

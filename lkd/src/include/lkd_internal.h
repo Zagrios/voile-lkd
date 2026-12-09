@@ -180,10 +180,10 @@ int lkd_block_wait_fd(lkd_task *t, int host_fd, short events, int64_t deadline_n
  * timeout, -LX_ERESTARTSYS, or -errno. nfds <= 1024. */
 struct pollfd;
 int lkd_block_poll(lkd_task *t, struct pollfd *fds, unsigned nfds, int64_t deadline_ns);
-/* poll() with a zero timeout, and whether a descriptor (a kqueue too) is readable now. Never use poll(..., 0) or a
- * zero-timeout kevent() on what may not be ready: see core/block.c. */
+/* poll() and kevent() with a zero timeout. Never call those directly on what may not be ready: see core/block.c. */
 int lkd_poll0(struct pollfd *fds, unsigned n);
-int lkd_readable0(int fd);
+struct kevent;
+int lkd_kevent0(int kq, struct kevent *out, int n);
 /* Sleep until deadline_ns or interruption: 0 at the deadline, -LX_ERESTARTSYS if interrupted. */
 int lkd_block_sleep(lkd_task *t, int64_t deadline_ns);
 /* Wait for the next lkd_task_wake(t) itself (request ptrace-2): 1 as soon as a wake byte is consumed and
