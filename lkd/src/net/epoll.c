@@ -440,8 +440,9 @@ out:
 
 struct ready { uint32_t events; uint64_t data; };
 
-/* One pass: collect up to max ready events into out (host memory). Returns the count. */
-static int ep_collect(lkd_fdobj *eo, struct ready *out, int max)
+/* One pass: collect up to max ready events into out (host memory). Returns the count. kq_ready: the kqueue was just
+ * seen readable. */
+static int ep_collect(lkd_fdobj *eo, struct ready *out, int max, int kq_ready)
 {
     struct ep *ep = eo->priv;
     int n = 0;
@@ -477,7 +478,8 @@ static int ep_collect(lkd_fdobj *eo, struct ready *out, int max)
 
     /* 2. kqueue candidates */
     struct timespec zero = { 0, 0 };
-    int kn = kevent(ep_kq(eo), NULL, 0, kev, EP_KEV_BATCH, &zero);
+    int kq = ep_kq(eo);
+    int kn = kq_ready ? kevent(kq, NULL, 0, kev, EP_KEV_BATCH, &zero) : lkd_kevent0(kq, kev, EP_KEV_BATCH);
     if (kn <= 0) return n;
     for (int k = 0; k < kn && n < max; k++) {
         if (kev[k].flags & EV_ERROR) continue;
@@ -498,7 +500,15 @@ static int ep_collect(lkd_fdobj *eo, struct ready *out, int max)
         while (rc > 0 && !atomic_compare_exchange_weak(&ob->refs, &rc, rc + 1)) { }
         net_unlock();
         if (rc <= 0) continue;
-        uint32_t r = net_obj_revents(ob, ev, 0, 0) & (ev | EP_LEVEL_MASK);
+        uint32_t r;
+        /* The read end of a pipe: kevent just told what poll() would, the bytes there and whether the writers are gone.
+         * wineserver's requests come through such pipes. */
+        if (ob->kind == LKD_FD_PIPE && kev[k].filter == EVFILT_READ && (kev[k].data > 0 || (kev[k].flags & EV_EOF)) &&
+            (atomic_load(&ob->status_flags) & LX_O_ACCMODE) == LX_O_RDONLY)
+            r = lkd_pipe_events(ob, (kev[k].data > 0 ? POLLIN : 0) | (kev[k].flags & EV_EOF ? POLLHUP : 0));
+        else
+            r = net_obj_revents(ob, ev, 0, 0);
+        r &= ev | EP_LEVEL_MASK;
         lkd_fdobj_put(ob);
         if (!r) continue;
         out[n].events = r;
@@ -532,8 +542,9 @@ static int64_t do_wait(lkd_task *t, int epfd, uint64_t evp, int maxevents, int64
     struct ready *rd = malloc((size_t)cap * sizeof *rd);
     if (!rd) { lkd_fdobj_put(eo); return -LX_ENOMEM; }
     int64_t ret;
+    int kq_ready = 0;
     for (;;) {
-        int n = ep_collect(eo, rd, cap);
+        int n = ep_collect(eo, rd, cap, kq_ready);
         if (n > 0) {
             for (int i = 0; i < n; i++) {
                 struct lx_epoll_event ev = { rd[i].events, rd[i].data };
@@ -549,6 +560,7 @@ static int64_t do_wait(lkd_task *t, int epfd, uint64_t evp, int maxevents, int64
         int w = lkd_block_wait_fd(t, ep_kq(eo), POLLIN, deadline);
         if (w == -LX_ERESTARTSYS) { ret = masked ? -LX_ERESTARTNOHAND : -LX_EINTR; goto done; }
         if (w < 0) { ret = w; goto done; }
+        kq_ready = w > 0;
         if (w == 0) deadline = 0;               /* timed out: one last scan */
     }
 done:

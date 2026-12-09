@@ -91,6 +91,10 @@ int net_peer_cred(lkd_fdobj *o, struct lx_ucred *u)
 
 int net_peer_is_family(lkd_fdobj *o)
 {
+    struct net_sock *sk = net_sk(o);
+    /* Listing the family's processes took 14% of wineserver's time while a game creates events: each one's descriptor
+     * goes through here. */
+    if (sk && atomic_load_explicit(&sk->family_peer, memory_order_relaxed)) return 1;
     pid_t hp = 0;
     socklen_t pl = sizeof hp;
     if (getsockopt(o->host_fd, SOL_LOCAL, LOCAL_PEERPID, &hp, &pl) < 0 || hp <= 0 || hp == getpid()) return 0;
@@ -102,6 +106,8 @@ int net_peer_is_family(lkd_fdobj *o)
     for (int i = 0; i < n && !found; i++)
         if (list[i].host_pid == hp && list[i].state != 'Z') found = 1;
     pthread_mutex_unlock(&mu);
+    if (found && sk && sk->domain == LX_AF_UNIX && sk->type == LX_SOCK_STREAM)
+        atomic_store_explicit(&sk->family_peer, 1, memory_order_relaxed);
     return found;
 }
 

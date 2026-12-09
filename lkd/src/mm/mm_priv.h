@@ -233,6 +233,9 @@ struct lkd_mm {
      * whole mm made every cache of THE FINALS invalid at each of the protection changes its packer makes, a thousand a
      * second, and each patched load then faulted again (GuardedLoadPatch in the engine). */
     _Atomic uint64_t guard_gen[MM_GUARD_GEN_SLOTS];
+    /* Times vlock was taken for writing: while it keeps its value, no VMA of the mm changed (mm_check_range_mm's
+     * cache, keyed by identity, which no other mm has). */
+    _Atomic uint64_t vma_gen;
     vtree vt;
     uint64_t identity;
     uint64_t start_brk, brk;     /* guest; 0 = unknown (brk then fails like an absent heap) */

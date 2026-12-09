@@ -66,9 +66,20 @@ struct lkd_sigproc {
     struct sfd *sfds;             /* signalfd objects of this process */
 };
 
-/* Per-thread state, hung on task->pending.queue. */
-struct fx_sleeper;
+/* What a thread sleeps on (futex.c). */
+struct fx_sleeper {
+    _Atomic uint64_t word;   /* low 32: 0 waiting, FX_ASLEEP asleep, else the waker's value (a futex: vec+1 of the
+                                waking entry); high 32: ring count */
+    int32_t host_pid, tid;
+    _Atomic uint32_t used;
+    uint32_t shared;         /* reached from other processes: waits and wakes are SHARED */
+    uint64_t task;           /* lkd_task * of the waiter, meaningful in host_pid only */
+};
+
+/* Per-thread state, hung on task->pending.queue. Never freed, so that a late kick finds it. */
 struct sig_task {
+    struct fx_sleeper fx_own;     /* private futex waits */
+    uint32_t nt_waiter;           /* ntsync.c: the task's waiter slot, 0 none yet */
     struct sq q;                  /* thread-directed queue */
     uint64_t real_blocked;        /* rt_sigtimedwait: mask before the wait (ignored test uses it) */
     struct fx_sleeper *_Atomic fx; /* futex wait in progress, rung by signal generation */
@@ -85,7 +96,6 @@ struct sig_wakeset { int n; int kick_self; lkd_task *t[SIG_WAKESET_MAX]; };
  * signals to its task ring it. sig_shared_sleep returns 1 woken, 0 deadline (lkd_host_mono_ns domain,
  * -1 none), -1 interrupted. The spin lock holds the holder's host pid and is taken over from a dead
  * holder. */
-struct fx_sleeper;
 struct fx_sleeper *sig_shared_sleeper_get(lkd_task *t);   /* NULL: no family file or no free sleeper */
 uint32_t sig_shared_sleeper_index(struct fx_sleeper *s); /* 1-based */
 void sig_shared_sleeper_wake(uint32_t index);
@@ -93,6 +103,14 @@ int sig_shared_sleep(lkd_task *t, struct fx_sleeper *s, int64_t deadline);
 void sig_shared_sleeper_put(struct fx_sleeper *s);
 /* Forget a wake, keep the ring count: the owner sleeps again on s. The caller knows the wake was stray. */
 void sig_shared_sleeper_rearm(struct fx_sleeper *s);
+/* A sleeper in shared memory of its own (ntsync.c) sleeps with sig_shared_sleep too. give sets its value if no waker
+ * came first: -1 one did, 1 the sleeper must be kicked, 0 it does not sleep yet. sig_kicks_add gives and keeps the
+ * kick for sig_kicks_run, which the caller calls once it released its locks (at once when k is NULL or full). */
+int sig_sleeper_give(struct fx_sleeper *s, uint32_t value);
+#define SIG_KICKS 64
+struct sig_kicks { int n; struct fx_sleeper *s[SIG_KICKS]; };
+int sig_kicks_add(struct sig_kicks *k, struct fx_sleeper *s, uint32_t value);
+void sig_kicks_run(struct sig_kicks *k);
 void sig_spin_lock(_Atomic uint32_t *l);
 void sig_spin_unlock(_Atomic uint32_t *l);
 
@@ -104,11 +122,13 @@ void sig_sem_fork_child(void);
 /* ---- ntsync.c --------------------------------------------------------------------------------- */
 void sig_ntsync_host_exit(void);  /* last guest process of this host process: release its ntsync slots */
 void sig_ntsync_fork_child(void);
+void sig_ntsync_task_exit(struct sig_task *st); /* the thread ends: its waiter slot */
 
 /* ---- state.c ---------------------------------------------------------------------------------- */
 struct lkd_sigproc *sig_proc(struct lkd_proc *p);       /* lazy, never NULL except ENOMEM (aborts) */
 struct lkd_sigproc *sig_proc_peek(const struct lkd_proc *p); /* NULL when not created yet, lock-free */
 struct sig_task *sig_task_of(lkd_task *t);              /* lazy; call with the process sig lock held */
+struct sig_task *sig_task_ready(lkd_task *t);           /* the same with no lock held (the lock only the first time) */
 struct lkd_sighand *sig_hand(lkd_task *t);              /* t->sighand or the process default */
 void sig_lock(struct lkd_sigproc *sp);
 void sig_unlock(struct lkd_sigproc *sp);

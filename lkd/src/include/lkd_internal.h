@@ -173,13 +173,17 @@ void lkd_hooks_proc_exit(lkd_task *t);
  * never lost (the wake pipe carries the race window). */
 void lkd_task_wake(lkd_task *t);
 /* Called by lkd_task_wake after the pipe write (request sig-1): weak no-op in core, the sig module rings
- * the shared-futex wait of t, which does not sleep on the pipe. Async-signal-safe, never blocks. */
+ * the futex or ntsync wait of t, which does not sleep on the pipe. Async-signal-safe, never blocks. */
 void lkd_sig_wake_hook(lkd_task *t);
 int lkd_block_wait_fd(lkd_task *t, int host_fd, short events, int64_t deadline_ns);
 /* Same on several fds; revents are written back (host values). Returns the count of ready fds, 0 on
  * timeout, -LX_ERESTARTSYS, or -errno. nfds <= 1024. */
 struct pollfd;
 int lkd_block_poll(lkd_task *t, struct pollfd *fds, unsigned nfds, int64_t deadline_ns);
+/* poll() and kevent() with a zero timeout. Never call those directly on what may not be ready: see core/block.c. */
+int lkd_poll0(struct pollfd *fds, unsigned n);
+struct kevent;
+int lkd_kevent0(int kq, struct kevent *out, int n);
 /* Sleep until deadline_ns or interruption: 0 at the deadline, -LX_ERESTARTSYS if interrupted. */
 int lkd_block_sleep(lkd_task *t, int64_t deadline_ns);
 /* Wait for the next lkd_task_wake(t) itself (request ptrace-2): 1 as soon as a wake byte is consumed and

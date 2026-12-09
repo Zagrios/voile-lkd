@@ -6,7 +6,7 @@
  * "Thread synchronization object is unuseable", then no frame).
  *
  * State. Every guest process is its own host process, so the sets live in "sem.shm" of the family
- * directory, mapped MAP_SHARED by every process that uses them, like ntsync.shm: the set table, a pool of
+ * directory, mapped MAP_SHARED by every process that uses them, like ntsync2.shm: the set table, a pool of
  * semaphores, the undo records (SEM_UNDO) with a pool of adjustments, and the queued operations. One spin
  * lock (holder's host pid, taken over from a dead holder, futex.c) guards it all. Zero-filled memory is
  * an empty table. Guest memory is only copied with the lock released.

@@ -547,7 +547,7 @@ static int64_t stream_ioctl(lkd_task *t, lkd_fdobj *o, uint32_t cmd, uint64_t ar
 static uint32_t stream_poll(lkd_fdobj *o, uint32_t want)
 {
     struct pollfd p = { .fd = o->host_fd, .events = POLLIN | POLLOUT };
-    if (poll(&p, 1, 0) < 0) return 0;
+    if (lkd_poll0(&p, 1) < 0) return 0;
     uint32_t ev = 0;
     if (p.revents & POLLIN) ev |= LX_POLLIN | LX_POLLRDNORM;
     if (p.revents & POLLOUT) ev |= LX_POLLOUT | LX_POLLWRNORM;

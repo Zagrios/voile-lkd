@@ -263,9 +263,8 @@ static void remove_watch(struct ino *n, lkd_fdobj *o, struct watch *w, int annou
 static void process(lkd_fdobj *o, struct ino *n)
 {
     struct kevent kev[32];
-    struct timespec z = { 0, 0 };
     int k;
-    while ((k = kevent(o->host_fd, NULL, 0, kev, 32, &z)) > 0) {
+    while ((k = lkd_kevent0(o->host_fd, kev, 32)) > 0) {
         for (int i = 0; i < k; i++) {
             uint64_t ud = (uint64_t)(uintptr_t)kev[i].udata;
             int wd = (int)(ud >> 32);

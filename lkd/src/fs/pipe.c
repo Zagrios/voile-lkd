@@ -119,23 +119,29 @@ static int64_t pipe_fcntl(lkd_task *t, lkd_fdobj *o, uint32_t cmd, uint64_t arg)
     return -LX_EINVAL;
 }
 
-static uint32_t pipe_poll(lkd_fdobj *o, uint32_t want)
+uint32_t lkd_pipe_events(lkd_fdobj *o, short hrev)
 {
-    struct pollfd p = { .fd = o->host_fd, .events = POLLIN | POLLOUT };
-    if (poll(&p, 1, 0) < 0) return 0;
-    uint32_t ev = 0;
-    if ((atomic_load(&o->status_flags) & LX_O_ACCMODE) == LX_O_WRONLY && (p.revents & POLLHUP)) {
+    uint32_t mode = atomic_load(&o->status_flags) & LX_O_ACCMODE;
+    if (mode == LX_O_WRONLY && (hrev & POLLHUP))
         /* write end whose readers are gone: Linux pipe_poll gives EPOLLERR and, while the pipe is not
          * full, EPOLLOUT (a write returns EPIPE at once); never HUP or IN. macOS reports IN|HUP here
          * (MESURE, request net-1). A full pipe without readers is reported OUT too (gap: Linux ERR only). */
-        ev = LX_POLLOUT | LX_POLLWRNORM | LX_POLLERR;
-        return ev & (want | LX_POLLERR);
-    }
-    if (p.revents & POLLIN) ev |= LX_POLLIN | LX_POLLRDNORM;
-    if (p.revents & POLLOUT) ev |= LX_POLLOUT | LX_POLLWRNORM;
-    if (p.revents & POLLHUP) ev |= LX_POLLHUP;
-    if (p.revents & POLLERR) ev |= LX_POLLERR;
-    return ev & (want | LX_POLLHUP | LX_POLLERR);
+        return LX_POLLOUT | LX_POLLWRNORM | LX_POLLERR;
+    uint32_t ev = 0;
+    if (hrev & POLLIN) ev |= LX_POLLIN | LX_POLLRDNORM;
+    if (hrev & POLLOUT) ev |= LX_POLLOUT | LX_POLLWRNORM;
+    if (hrev & POLLHUP) ev |= LX_POLLHUP;
+    if (hrev & POLLERR) ev |= LX_POLLERR;
+    return ev;
+}
+
+static uint32_t pipe_poll(lkd_fdobj *o, uint32_t want)
+{
+    /* POLLOUT only for an end open for writing, as Linux's pipe_poll: a read end then stays on lkd_poll0's select() */
+    int rd = (atomic_load(&o->status_flags) & LX_O_ACCMODE) == LX_O_RDONLY;
+    struct pollfd p = { .fd = o->host_fd, .events = POLLIN | (rd ? 0 : POLLOUT) };
+    if (lkd_poll0(&p, 1) < 0) return 0;
+    return lkd_pipe_events(o, p.revents) & (want | LX_POLLHUP | LX_POLLERR);
 }
 
 /* pipefs inode: mode S_IFIFO|0600, owner the creator, st_dev of pipefs, nlink 1 (fs/pipe.c
