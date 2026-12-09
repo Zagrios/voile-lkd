@@ -421,7 +421,10 @@ static struct nt_waiter *ent_waiter(uint32_t n, uint32_t *pos)
 }
 
 static struct nt_ent *ent(uint32_t n) { return &g_nt->w[(n - 1) / NT_ENTS].e[(n - 1) % NT_ENTS]; }
-static uint32_t ent_number(const struct nt_waiter *w, uint32_t pos) { return (uint32_t)(w - g_nt->w) * NT_ENTS + pos + 1; }
+static uint32_t ent_number(const struct nt_waiter *w, uint32_t pos)
+{
+    return (uint32_t)(w - g_nt->w) * NT_ENTS + pos + 1;
+}
 
 static void ent_queue(struct nt_obj *o, struct nt_list *l, struct nt_waiter *w, uint32_t pos, uint32_t slot)
 {
@@ -758,7 +761,8 @@ static int64_t wait_objs(lkd_task *t, uint32_t dev, uint32_t dgen, uint64_t arg,
                 if (!live(s[i], gen[i], 0)) gone = 1;
                 else {
                     ent_queue(o, &o->any, w, pos, s[i]);
-                    struct nt_kicks k = { 0 }; /* this thread's word is not asleep: nothing to kick, but others may be */
+                    /* this thread's word is not asleep: nothing to kick, but others may be */
+                    struct nt_kicks k = { 0 };
                     if (is_signaled(o, w->owner)) wake_any(o, &k);
                     obj_unlock(o);
                     kicks_run(&k);
@@ -956,11 +960,6 @@ int lkd_ntsync_import(int host_fd, lkd_fdobj **out)
 {
     struct stat st;
     if (fstat(host_fd, &st) < 0 || !S_ISFIFO(st.st_mode) || !st.st_ino || !nt_map()) return 0;
-    /* An anchor: no writer, empty. Its own O_NONBLOCK (anchor_new) lets a read() tell, 0 for the end of file, without the
-     * poll() that asked before and took 8 us in a game. A pipe that is not one of ours may block: never read it. */
-    int fl = fcntl(host_fd, F_GETFL);
-    char c;
-    if (st.st_size || fl < 0 || !(fl & O_NONBLOCK) || read(host_fd, &c, 1) != 0) return 0;
     table_lock();
     uint32_t s = hash_get(st.st_ino), gen = 0;
     struct nt_obj *o = s ? obj(s) : NULL;
@@ -976,6 +975,15 @@ int lkd_ntsync_import(int host_fd, lkd_fdobj **out)
     }
     table_unlock();
     if (!ok) return 0;
+    /* Its inode names an object: still check that it is an anchor, with no writer and empty. Its own O_NONBLOCK
+     * (anchor_new) lets a read() tell, 0 for the end of file, without the poll() that took 8 us in a game. Any other
+     * pipe may block, or lose a byte: only a pipe whose inode an object holds is read. */
+    int fl = fcntl(host_fd, F_GETFL);
+    char c;
+    if (st.st_size || fl < 0 || !(fl & O_NONBLOCK) || read(host_fd, &c, 1) != 0) {
+        slot_put_gen(s, gen);
+        return 0;
+    }
     fcntl(host_fd, F_SETFD, FD_CLOEXEC);
     lkd_fdobj *f = file_new(s, gen, st.st_ino, host_fd, dev);
     if (!f) {

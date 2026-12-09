@@ -8,8 +8,9 @@
  *     words holding the holder's host pid; a waiter that finds the holder dead takes the lock over.
  *     Zero-filled memory is an empty table, so the file needs no initialisation.
  * A waiting thread owns one sleeper, a 64-bit word it sleeps on with os_sync_wait_on_address: wakers set
- * the low half, signal generation bumps the high half (sig_ring_futex, which lkd_task_wake calls too), and
- * the sleep is cut in 50 ms slices so that an interruption nobody rang is still seen. The sleeper of a
+ * the low half, signal generation bumps the high half (sig_ring_futex, which lkd_task_wake calls too). A private
+ * sleeper sleeps until its deadline, since whatever must end its sleep rings its word; a shared one sleeps in 50 ms
+ * slices, which bound a wake that a dying process of the family set without kicking. The sleeper of a
  * private-only wait is the task's own (struct sig_task), and its word is waited on privately: the kernel finds
  * a private address without the VM map, and a wake and wait round trip costs 3 us instead of 6 with the wake
  * pipe. A wait that involves a shared key takes a sleeper slot in the shared file (SHARED), which wakers of any
@@ -143,7 +144,8 @@ static void spin_lock(_Atomic uint32_t *l)
     for (unsigned n = 0;; n++) {
         uint32_t z = 0;
         if (!atomic_load_explicit(l, memory_order_relaxed) && atomic_compare_exchange_weak(l, &z, me)) return;
-        /* The critical sections last some tens of nanoseconds: the holder is gone in a moment, unless it lost its core. */
+        /* The critical sections last some tens of nanoseconds: the holder is gone in a moment, unless it lost its
+         * core. */
         if (n < 512) { __asm__ volatile("isb"); continue; }
         if ((n & 1023) == 1023) {
             z = atomic_load_explicit(l, memory_order_relaxed);
@@ -395,8 +397,8 @@ static int key_match(const struct fx_entry *e, const struct lkd_futex_key *k)
 
 /* Dequeue and wake up to nr matching waiters (bitset filter; PI waiters are an error: -EINVAL).
  * nr <= 0 still wakes one (futex_wake: "++ret >= nr_wake"). Bucket locked by the caller. */
-static int wake_locked(struct fx_tab *T, uint32_t b, const struct lkd_futex_key *k, int nr, uint32_t bitset, int use_bitset,
-                       struct fx_kicks *kicks)
+static int wake_locked(struct fx_tab *T, uint32_t b, const struct lkd_futex_key *k, int nr, uint32_t bitset,
+                       int use_bitset, struct fx_kicks *kicks)
 {
     int ret = 0;
     uint32_t i = T->b[b].head;
@@ -448,12 +450,13 @@ static int fx_sleep(lkd_task *t, struct fx_sleeper *s, int64_t deadline)
         int64_t now = lkd_host_mono_ns();
         if (deadline >= 0 && now >= deadline) { r = 0; break; }
         if (!((uint32_t)w & FX_ASLEEP) && !atomic_compare_exchange_strong(&s->word, &w, w | FX_ASLEEP)) continue;
-        int64_t slice = FX_SLICE_NS;
-        if (deadline >= 0 && deadline - now < slice) slice = deadline - now;
-        if (slice < 1000) slice = 1000;
-        (void)os_sync_wait_on_address_with_timeout((void *)&s->word, w | FX_ASLEEP, 8,
-                                                   s->shared ? OS_SYNC_WAIT_ON_ADDRESS_SHARED : OS_SYNC_WAIT_ON_ADDRESS_NONE,
-                                                   OS_CLOCK_MACH_ABSOLUTE_TIME, (uint64_t)slice);
+        os_sync_wait_on_address_flags_t how = s->shared ? OS_SYNC_WAIT_ON_ADDRESS_SHARED : OS_SYNC_WAIT_ON_ADDRESS_NONE;
+        int64_t left = deadline >= 0 ? deadline - now : -1;
+        if (s->shared && (left < 0 || left > FX_SLICE_NS)) left = FX_SLICE_NS;
+        if (left >= 0 && left < 1000) left = 1000;
+        if (left < 0) (void)os_sync_wait_on_address((void *)&s->word, w | FX_ASLEEP, 8, how);
+        else (void)os_sync_wait_on_address_with_timeout((void *)&s->word, w | FX_ASLEEP, 8, how,
+                                                        OS_CLOCK_MACH_ABSOLUTE_TIME, (uint64_t)left);
     }
     atomic_store(&st->fx, NULL);
     /* A waker that set the word while we slept may still kick it: the next wait on it only looks again. */

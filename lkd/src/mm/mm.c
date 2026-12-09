@@ -1009,7 +1009,8 @@ int mm_check_range_mm(lkd_mm *mm, uint64_t gva, uint64_t len, int need_write, in
      * right after it was always possible. */
     static _Thread_local struct { lkd_mm *mm; uint64_t gen, start, end; int write; } last;
     uint64_t gen = atomic_load(&mm_map_gen);
-    if (last.mm == mm && last.gen == gen && gva >= last.start && end <= last.end && (!need_write || last.write) && !force)
+    if (last.mm == mm && last.gen == gen && gva >= last.start && end <= last.end && (!need_write || last.write) &&
+        !force)
         return 0;
     int r = 0;
     mrw_rdlock(&mm->vlock);

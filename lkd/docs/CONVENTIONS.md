@@ -29,7 +29,7 @@ Take in increasing order, never take a lower rank while holding a higher rank. T
 | 11 | SysV shm table, taken under `mmap_lock` | mm |
 | 20 | vfs mount table, `fsctx` (cwd, root, umask) | fs |
 | 21 | `/dev` device registry | procfs |
-| 30 | descriptor table | fs |
+| 30 | descriptor table, writers only: lookups take no lock (rule 6) | fs |
 | 31 | fd object lock (`lkd_fdobj.lock`) | fs and any object owner |
 | 40 | per-process signal state (actions, process pending) | sig |
 | 41 | per-task siginfo queue | sig |
@@ -49,6 +49,7 @@ Associated rules.
 3. A module that publishes to another module releases its lock before the call. ptrace publishes a stop (rank 61) then releases before waking wait4 (rank 60): `lkd_ptrace_wait_event` is called with rank 60 held, so ptrace's code must never take a rank lower than 61 while holding 61.
 4. Engine locks (2026-10-02, integration). The engine's locks come BEFORE all of LKD's: `lkd_fork_prepare` calls `ops->fork_prepare` (ThreadsLock, FEX code locks) then the modules' hooks. In return, LKD never calls `ops->invalidate_code` (or any engine callback) while holding an LKD lock: mm collects the ranges in a `struct mm_inval` and invalidates them after releasing the mmap lock (`mm_inval_flush`), and removing a watch (`mm_unwatch_for_write`) invalidates outside the watch and VMA locks. The engine's SMC handler can therefore take ThreadsLock in `invalidate_code` without crossing a fork in progress.
 5. A synchronization primitive shared between processes (registry lock, counter) must survive the death of its holder: `fcntl` byte lock (released by the kernel on death), or a lock-free algorithm. A `pthread` mutex in shared memory stays locked if the process dies holding it: to avoid. `os_unfair_lock` cannot be shared between processes.
+6. Descriptor lookups (`lkd_fd_get`, `lkd_fd_peek`) take no lock. A reader counts itself in one of the table's reader counters while it reads an entry and takes its reference. A writer that removes or replaces an object, or replaces the array, waits with rank 30 held until those counters read zero (`rd_wait`, `fs/fdtable.c`), then drops its reference or frees the array. Between `rd_enter` and `rd_leave`, `lkd_fd_peek`'s callback included, nothing may block or take a lock: a writer waits for it while holding rank 30.
 
 ## 4. Blocking calls and signals
 
