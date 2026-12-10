@@ -91,7 +91,7 @@ FEXCore::HostFeatures GetDarwinHostFeatures(std::string* Report) {
 
   // Same convention as Source/Common/HostFeatures.cpp: AVX is always emulated with NEON pairs when no SVE256.
   F.Supports3DNow = true;
-  F.ProcessFeatures.SupportsAVX = true;
+  F.SupportsAVXInst = true;
   F.SupportsAES256 = F.SupportsAVX() && F.SupportsAES;
   F.SupportsPreserveAllABI = FEX_HAS_PRESERVE_ALL_ATTR;
   F.PreferZVAForVZero = false;

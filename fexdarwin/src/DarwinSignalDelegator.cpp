@@ -44,6 +44,19 @@ extern "C" void fexdarwin_lkd_guard_close_all(void);
 extern "C" int fexdarwin_lkd_guard_aliases(uint64_t gva, const void* alias[4], const uint64_t** gen, uint64_t* gen_now);
 extern "C" void fexdarwin_kick_trampoline();
 
+// FEXCore raises each guest exception it decides on (int 0x80 outside Linux mode, #UD, #GP, the single-step #DB, ...) by
+// writing the reason in the frame's SynchronousFaultData, spilling the guest registers and jumping to the frontend's
+// Pointers.SynchronousExceptionHandler, with the dispatcher's stack. This handler turns that jump into a host SIGILL at a
+// known address, which HandleGuestFault delivers from SynchronousFaultData, as it did from the dispatcher's own exception
+// stubs before FEX-Emu moved them to the frontends.
+asm(R"(
+  .text
+  .p2align 2
+  .globl _fexdarwin_synchronous_fault
+_fexdarwin_synchronous_fault:
+  hlt #0
+)");
+
 namespace {
 // Protection of the guest page holding Addr: negative when unmapped. In LKD mode the VMA table of LKD is the authority.
 int GuestProtAt(uint64_t Addr) {
@@ -659,9 +672,10 @@ bool DarwinSignalDelegator::HandleGuestFault(GuestThread* T, int Sig, siginfo_t*
   auto* Frame = Th->CurrentFrame;
   const uint64_t PC = DarwinCtx::GetPc(Uc);
   const bool InDispatcher = PC >= Config.DispatcherBegin && PC < Config.DispatcherEnd;
+  const bool AtSynchronousFault = PC == reinterpret_cast<uint64_t>(&fexdarwin_synchronous_fault);
   GuestFault F {};
 
-  if (InDispatcher && Frame->SynchronousFaultData.FaultToTopAndGeneratedException) {
+  if ((InDispatcher || AtSynchronousFault) && Frame->SynchronousFaultData.FaultToTopAndGeneratedException) {
     // Break op: FEX stored the reason in the frame and spilled the guest registers before the host exception instruction.
     const auto& D = Frame->SynchronousFaultData;
     if (T->GuardStepping && D.TrapNo == Linux::TRAP_DB) {

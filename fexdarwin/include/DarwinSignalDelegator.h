@@ -6,6 +6,9 @@
 #include <FEXCore/Core/SignalDelegator.h>
 #include <csignal>
 
+// Each guest thread's Pointers.SynchronousExceptionHandler: FEXCore jumps there to raise a guest exception.
+extern "C" void fexdarwin_synchronous_fault();
+
 class DarwinSignalDelegator final : public FEXCore::SignalDelegator {
 public:
   // Installs the process-wide handlers for the synchronous signals FEXCore depends on.

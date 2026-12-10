@@ -41,6 +41,7 @@ GuestThread* CreateGuestThread(GuestThread* Parent) {
   T->State->FrontendPtr = T;
   HitchLog::Attach(T->State);
   auto* Frame = T->State->CurrentFrame;
+  Frame->Pointers.SynchronousExceptionHandler = reinterpret_cast<uintptr_t>(&fexdarwin_synchronous_fault);
 
   // Call-ret shadow stack with a guard page on each side (the guard size is one *host* page: mprotect granularity).
   T->CallRetAlloc = Alloc;
