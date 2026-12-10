@@ -1,0 +1,27 @@
+# Tells Voile's Beta workflow that this repository's main moved: Voile builds a
+# beta from its submodules' mains, two hours after the previous beta at the
+# soonest. Needs the secret VOILE_BETA_TOKEN, a fine-grained token of Zagrios
+# with Actions read and write on Zagrios/Voile only; without it, Voile's
+# schedule finds the change later.
+name: Voile beta
+
+on:
+  push:
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  start:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Start Voile's Beta workflow
+        env:
+          GH_TOKEN: ${{ secrets.VOILE_BETA_TOKEN }}
+        run: |
+          if [[ -z "$GH_TOKEN" ]]; then
+            echo "::warning::No VOILE_BETA_TOKEN secret: Voile's schedule finds this change later."
+            exit 0
+          fi
+          gh workflow run beta.yml -R Zagrios/Voile --ref main -f pushed="${GITHUB_REPOSITORY#*/}"
