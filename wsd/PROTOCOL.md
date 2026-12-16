@@ -143,6 +143,13 @@ The mode belongs to the client that set it: it ends with the connection, or with
 pixels when the scale changes (it takes other points); the client hears `EV_RESIZE` for fullscreen windows, whose
 points do not change, as the scale changes.
 
+The client sees a single screen at (0,0). Even on a secondary Mac display a fullscreen view spans that
+screen's reported pixel dimensions. Each axis uses the ratio of those pixels to the actual view size in
+points. The overlay, absolute mouse events and cursor warps use this same mapping. A windowed view uses
+its own effective backing scale. Resizing the view or changing its backing scale also repositions the last
+overlay rectangle, even before the next present. A stretched base frame without an overlay continues to
+map the pointer to its own pixels.
+
 ## Levels
 
 As in Wine's Mac driver, a fullscreen window is above the menu bar and the Dock only while the server is the active

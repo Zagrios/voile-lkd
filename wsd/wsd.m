@@ -232,6 +232,7 @@ static void probe_frame(WsdBuffer *b, uint64_t client_ns, uint64_t rx_ns) {
 - (void)sendEvent:(uint32_t)type payload:(const void *)p len:(uint32_t)n extra:(NSData *)extra;
 - (void)noteKey:(uint32_t)code down:(BOOL)down;
 - (NSWindowLevel)levelForActive:(BOOL)active;
+- (WsdScale)clientScale;
 - (WsdScale)pointerScale;
 - (CGPoint)screenPointForPixel:(NSPoint)px;
 - (BOOL)floatsForActive:(BOOL)active;
@@ -900,9 +901,35 @@ static CAMetalLayer *make_metal_layer(void) {
 - (void)sendEvent:(uint32_t)type payload:(const void *)p len:(uint32_t)n extra:(NSData *)extra {
   [self.client send:type payload:p len:n extra:extra];
 }
+/* Wine has one display at (0,0). A fullscreen window covers that many pixels even when AppKit puts it on
+ * another display, whose size in points, aspect ratio and backing scale can all differ. */
+- (WsdScale)clientScale {
+  NSSize v = self.view.bounds.size;
+  if (self.fullscreen && v.width > 0 && v.height > 0 && g_display.display_width_px && g_display.display_height_px)
+    return (WsdScale){g_display.display_width_px / v.width, g_display.display_height_px / v.height};
+  return backing_scale_xy(self.window);
+}
+/* A Win32 client rectangle can stay the same while its position in the layer changes. The origin in
+ * AppKit depends on the view height, and moving between screens can change the scale without a resize. */
+- (void)layoutOverlay {
+  CAMetalLayer *layer = self.overlay.layer;
+  if (!layer) return;
+  WsdScale s = [self clientScale];
+  NSRect px = self.overlayPx;
+  CGRect frame = CGRectMake(px.origin.x / s.x, self.view.bounds.size.height - NSMaxY(px) / s.y,
+                            px.size.width / s.x, px.size.height / s.y);
+  if (layer.superlayer == self.view.layer && CGRectEqualToRect(layer.frame, frame) && layer.contentsScale == s.x) return;
+  [CATransaction begin];
+  [CATransaction setDisableActions:YES];
+  if (layer.superlayer != self.view.layer) [self.view.layer addSublayer:layer];
+  layer.contentsScale = s.x;
+  layer.frame = frame;
+  [CATransaction commit];
+}
 - (void)sendResize {
+  [self layoutOverlay];
   NSSize sz = self.view.bounds.size;
-  WsdScale s = backing_scale_xy(self.window);
+  WsdScale s = [self clientScale];
   struct wsd_ev_resize r = {self.windowId, (uint32_t)lround(sz.width * s.x), (uint32_t)lround(sz.height * s.y),
                             (uint32_t)lround(s.x * 1000)};
   [self sendEvent:WSD_EV_RESIZE payload:&r len:sizeof(r) extra:nil];
@@ -917,7 +944,7 @@ static CAMetalLayer *make_metal_layer(void) {
  * swapchain removes the plane (PRESENT_REGION 0x0) for a moment, and the base plane's last frame may be a GDI one
  * of an older size. */
 - (WsdScale)pointerScale {
-  WsdScale s = backing_scale_xy(self.window);
+  WsdScale s = [self clientScale];
   WsdBuffer *b = self.lastBuffer;
   NSSize v = self.view.bounds.size;
   if (!b || self.overlay || self.overlayGone || v.width < 1 || v.height < 1) return s;
@@ -1042,6 +1069,11 @@ static CAMetalLayer *make_metal_layer(void) {
   if (self.transitioning) return; /* one RESIZE per fullscreen transition */
   [self sendResize];
   [self sendFrame];
+}
+- (void)windowDidChangeBackingProperties:(NSNotification *)n {
+  NSNumber *old = n.userInfo[NSBackingPropertyOldScaleFactorKey];
+  if (!self.view || (old && old.doubleValue == self.window.backingScaleFactor)) return;
+  [self windowDidResize:n];
 }
 /* The user (or AppKit, e.g. moving it off a removed screen) moved or resized the window: the client follows. */
 - (void)sendFrame {
@@ -1272,11 +1304,13 @@ static CAMetalLayer *make_metal_layer(void) {
   [w setFrame:[w frameRectForContentRect:content] display:YES];
   self.transitioning = NO;
   LOG("window %u frame px (%d,%d %ux%u) flags 0x%x", self.windowId, f->x, f->y, f->width, f->height, f->flags);
-  if (resized) [self sendResize];
+  WsdScale now = backing_scale_xy(w);
+  BOOL rescaled = s.x != now.x || s.y != now.y;
+  if (resized || rescaled) [self sendResize];
   /* AppKit keeps a title bar below the menu bar and inside the screen (a Win32 caption is shorter than the macOS
    * title bar, e.g. a maximized window): the client takes the frame the window really got. */
   NSRect got = [w contentRectForFrameRect:w.frame];
-  if (fabs(got.origin.x - content.origin.x) > 0.5 || fabs(got.origin.y - content.origin.y) > 0.5 ||
+  if (rescaled || fabs(got.origin.x - content.origin.x) > 0.5 || fabs(got.origin.y - content.origin.y) > 0.5 ||
       fabs(got.size.width - content.size.width) > 0.5 || fabs(got.size.height - content.size.height) > 0.5)
     [self sendFrame];
 }
@@ -1367,10 +1401,7 @@ static CAMetalLayer *make_metal_layer(void) {
 /* Places the overlay plane at a rectangle of the content view given in pixels (top-left origin). */
 - (WsdWindow *)overlayAt:(NSRect)px {
   WsdWindow *o = self.overlay;
-  WsdScale s = backing_scale_xy(self.window);
-  BOOL created = NO;
   if (!o) {
-    created = YES;
     o = [WsdWindow new];
     o.isOverlay = YES;
     o.base = self;
@@ -1378,21 +1409,12 @@ static CAMetalLayer *make_metal_layer(void) {
     o.client = self.client;
     o.window = self.window;
     o.layer = make_metal_layer();
-    o.layer.contentsScale = s.x;
-    [self.view.layer addSublayer:o.layer];
     self.overlay = o;
     LOG("window %u: overlay plane created", self.windowId);
   }
-  /* A new plane is placed even at the rectangle of the one before it: a game that recreates its swapchain removes
-   * the plane and presents again to the same rectangle, and the new layer would stay 0x0 (never displayed). */
-  if (created || !NSEqualRects(px, self.overlayPx) || !o.layer.superlayer) {
-    NSSize vs = self.view.bounds.size;
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-    o.layer.frame = CGRectMake(px.origin.x / s.x, vs.height - (px.origin.y + px.size.height) / s.y, px.size.width / s.x,
-                               px.size.height / s.y);
-    [CATransaction commit];
+  if (!NSEqualRects(px, self.overlayPx) || !o.layer.superlayer) {
     self.overlayPx = px;
+    [self layoutOverlay];
     LOG("window %u: overlay at px (%.0f,%.0f %.0fx%.0f)", self.windowId, px.origin.x, px.origin.y, px.size.width, px.size.height);
   }
   return o;
@@ -1433,9 +1455,14 @@ static CGPoint warp_point(WsdClient *c, int32_t x, int32_t y) {
     WsdWindow *w = (WsdWindow *)nw.delegate;
     if (w.client != c || !w.shown) continue;
     /* client pixels from the content's top-left, as -sendFrame gives it */
-    WsdScale s = backing_scale_xy(nw), ps = [w pointerScale];
-    NSRect r = [nw contentRectForFrameRect:nw.frame];
-    double cx = x - r.origin.x * s.x, cy = y - (top - NSMaxY(r)) * s.y;
+    WsdScale ps = [w pointerScale];
+    double cx = x, cy = y;
+    if (!w.fullscreen) {
+      WsdScale s = [w clientScale];
+      NSRect r = [nw contentRectForFrameRect:nw.frame];
+      cx -= r.origin.x * s.x;
+      cy -= (top - NSMaxY(r)) * s.y;
+    }
     NSSize v = w.view.bounds.size;
     if (cx >= 0 && cy >= 0 && cx < v.width * ps.x && cy < v.height * ps.y)
       return [w screenPointForPixel:NSMakePoint(cx, cy)];
@@ -1747,7 +1774,7 @@ static CGPoint warp_point(WsdClient *c, int32_t x, int32_t y) {
 
 - (void)debugInject:(WsdWindow *)w scenario:(uint32_t)sc {
   NSWindow *nw = w.window;
-  WsdScale s = backing_scale_xy(nw);
+  WsdScale s = [w clientScale];
   NSInteger wn = nw.windowNumber;
   NSTimeInterval t = NSProcessInfo.processInfo.systemUptime;
   NSPoint p = NSMakePoint(10 / s.x, w.view.bounds.size.height - 20 / s.y); /* pixel (10,20) */
@@ -2020,9 +2047,9 @@ static CGPoint warp_point(WsdClient *c, int32_t x, int32_t y) {
       g_injecting = NO;
       break;
     }
-    /* kinds 2 and 5: view pixels (a, b) are view points at the backing scale; the view reports them back through
+    /* kinds 2 and 5: view pixels (a, b) are view points at the client scale; the view reports them back through
      * -pointerScale, as a real pointer's */
-    WsdScale sc = backing_scale_xy(nw);
+    WsdScale sc = [best clientScale];
     NSPoint p = NSMakePoint(m->a / sc.x, best.view.bounds.size.height - m->b / sc.y);
     if (m->kind == 1) {
       NSEvent *e = [NSEvent keyEventWithType:m->b ? NSEventTypeKeyDown : NSEventTypeKeyUp location:NSZeroPoint
@@ -2287,13 +2314,12 @@ static BOOL screens_changed(void) {
   struct wsd_hello_reply r = display_info();
   BOOL rescaled = r.backing_scale_x1000 != g_display.backing_scale_x1000 ||
                   r.display_width_px != g_display.display_width_px || r.display_height_px != g_display.display_height_px;
+  BOOL changed = rescaled || r.max_refresh_hz != g_display.max_refresh_hz ||
+                 r.native_width_px != g_display.native_width_px || r.native_height_px != g_display.native_height_px;
+  g_display = r; /* fitScreen already needs the new size to place the overlay and send EV_RESIZE */
   for (WsdClient *c in g_clients)
     for (WsdWindow *w in c.windows.allValues) [w fitScreen:rescaled];
-  if (r.display_width_px == g_display.display_width_px && r.display_height_px == g_display.display_height_px &&
-      r.max_refresh_hz == g_display.max_refresh_hz && r.backing_scale_x1000 == g_display.backing_scale_x1000 &&
-      r.native_width_px == g_display.native_width_px && r.native_height_px == g_display.native_height_px)
-    return NO;
-  g_display = r;
+  if (!changed) return NO;
   LOG("main screen now %ux%u px at %u Hz, scale %.2f (native %ux%u)", r.display_width_px, r.display_height_px,
       r.max_refresh_hz, r.backing_scale_x1000 / 1000.0, r.native_width_px, r.native_height_px);
   for (WsdClient *c in g_clients) [c send:WSD_EV_DISPLAY payload:&r len:sizeof(r) extra:nil];
