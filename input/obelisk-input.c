@@ -32,6 +32,7 @@
 #include <unistd.h>
 
 #include "obelisk_input_protocol.h"
+#include "controller_layout.h"
 
 #define LOG(...) do { fprintf(stderr, "obelisk-input: " __VA_ARGS__); fputc('\n', stderr); } while (0)
 
@@ -51,6 +52,7 @@ struct client {
 
 struct gamepad {
   SDL_Gamepad *pad; /* NULL when the slot is free */
+  enum obelisk_input_layout layout;
   uint32_t caps;
   struct si_ev_added added;
   struct si_ev_state sent;  /* the state the clients have */
@@ -60,6 +62,7 @@ struct gamepad {
 
 static struct client clients[MAX_CLIENTS];
 static struct gamepad gamepads[MAX_GAMEPADS];
+static enum obelisk_input_layout layout = OBELISK_INPUT_LAYOUT_AUTO;
 static volatile sig_atomic_t quit_signal;
 
 static void on_signal(int sig) { quit_signal = sig; }
@@ -143,10 +146,12 @@ static int gamepad_count(void) {
 }
 
 static void read_state(struct gamepad *g, struct si_ev_state *state) {
+  uint32_t buttons = 0;
   memset(state, 0, sizeof(*state));
   state->gamepad_id = g->added.gamepad_id;
   for (int b = 0; b < SI_BUTTON_COUNT && b < SDL_GAMEPAD_BUTTON_COUNT; b++)
-    if (SDL_GetGamepadButton(g->pad, (SDL_GamepadButton)b)) state->buttons |= 1u << b;
+    if (SDL_GetGamepadButton(g->pad, (SDL_GamepadButton)b)) buttons |= 1u << b;
+  state->buttons = obelisk_input_map_buttons(g->layout, buttons);
   for (int a = 0; a < SI_AXIS_COUNT; a++) state->axes[a] = SDL_GetGamepadAxis(g->pad, (SDL_GamepadAxis)a);
 }
 
@@ -193,6 +198,7 @@ static void gamepad_added(SDL_JoystickID which) {
   a->vendor = SDL_GetGamepadVendor(pad);
   a->product = SDL_GetGamepadProduct(pad);
   a->version = SDL_GetGamepadProductVersion(pad);
+  g->layout = obelisk_input_layout_for_device(layout, a->vendor);
   switch (SDL_GetGamepadConnectionState(pad)) {
   case SDL_JOYSTICK_CONNECTION_WIRED: a->bus = SI_BUS_USB; break;
   case SDL_JOYSTICK_CONNECTION_WIRELESS: a->bus = SI_BUS_BLUETOOTH; break;
@@ -266,13 +272,16 @@ static void gamepad_event(const SDL_Event *ev) {
   struct gamepad *g;
   switch (ev->type) {
   case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
-  case SDL_EVENT_GAMEPAD_BUTTON_UP:
+  case SDL_EVENT_GAMEPAD_BUTTON_UP: {
+    uint32_t button;
     if (!(g = find_gamepad(ev->gbutton.which)) || ev->gbutton.button >= SI_BUTTON_COUNT) return;
     declare_activity();
-    if (ev->gbutton.down) g->state.buttons |= 1u << ev->gbutton.button;
-    else g->state.buttons &= ~(1u << ev->gbutton.button);
+    button = obelisk_input_map_buttons(g->layout, 1u << ev->gbutton.button);
+    if (ev->gbutton.down) g->state.buttons |= button;
+    else g->state.buttons &= ~button;
     send_state(g);
     break;
+  }
   case SDL_EVENT_GAMEPAD_AXIS_MOTION:
     if (!(g = find_gamepad(ev->gaxis.which)) || ev->gaxis.axis >= SI_AXIS_COUNT) return;
     if (ev->gaxis.value > SDL_JOYSTICK_AXIS_MAX / 3 || ev->gaxis.value < SDL_JOYSTICK_AXIS_MIN / 3) declare_activity();
@@ -368,9 +377,17 @@ static void accept_one(int ls) {
 
 int main(int argc, char **argv) {
   const char *dir = NULL;
-  for (int i = 1; i < argc; i++)
+  const char *from_environment = getenv("OBELISK_INPUT_LAYOUT");
+  if (from_environment && !obelisk_input_parse_layout(from_environment, &layout)) {
+    LOG("invalid OBELISK_INPUT_LAYOUT: %s", from_environment);
+    return 2;
+  }
+  for (int i = 1; i < argc; i++) {
     if (!strcmp(argv[i], "--dir") && i + 1 < argc) dir = argv[++i];
-  if (!dir) { fprintf(stderr, "usage: obelisk-input --dir <private-dir>\n"); return 2; }
+    else if (!strcmp(argv[i], "--layout") && i + 1 < argc && obelisk_input_parse_layout(argv[++i], &layout)) continue;
+    else { fprintf(stderr, "usage: obelisk-input --dir <private-dir> [--layout auto|xbox|nintendo]\n"); return 2; }
+  }
+  if (!dir) { fprintf(stderr, "usage: obelisk-input --dir <private-dir> [--layout auto|xbox|nintendo]\n"); return 2; }
   setvbuf(stderr, NULL, _IOLBF, 0);
 
   static char path[128];
