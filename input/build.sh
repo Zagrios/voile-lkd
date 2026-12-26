@@ -34,8 +34,9 @@ fi
 # The frameworks and libraries SDL's static build names for its users, without the library itself.
 sdl_libs=$(sed -n 's/^Libs: *//p' "$PREFIX/lib/pkgconfig/sdl3.pc" | sed -e 's/-L[^ ]*//' -e 's/-lSDL3//')
 # shellcheck disable=SC2086
-clang -arch arm64 -O2 -Wall -I"$PREFIX/include" -o "$S/bin/obelisk-input" "$S/obelisk-input.c" \
-  "$PREFIX/lib/libSDL3.a" $sdl_libs -framework CoreFoundation
+clang -arch arm64 -O2 -Wall -I"$PREFIX/include" -o "$S/bin/obelisk-input" \
+  "$S/obelisk-input.c" "$S/edge_host.c" "$PREFIX/lib/libSDL3.a" $sdl_libs -framework IOKit -framework CoreFoundation
 codesign -s - -f "$S/bin/obelisk-input"
 cp "$SDL/LICENSE.txt" "$S/bin/SDL3-LICENSE.txt"
-shasum -a 256 "$S/obelisk-input.c" "$S/obelisk_input_protocol.h" "$S/bin/obelisk-input"
+shasum -a 256 "$S/obelisk-input.c" "$S/obelisk_input_protocol.h" "$S/edge_host.c" "$S/edge_host.h" \
+  "$S/edge_wire.h" "$S/edge_overlay.h" "$S/bin/obelisk-input"

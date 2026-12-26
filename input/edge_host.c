@@ -1,4 +1,4 @@
-/* Native USB endpoint for the experimental Obelisk input bus. The HID device
+/* Native USB endpoint for the Obelisk input bus. The HID device
  * and all nonblocking sockets share the main run loop. No SDL mapping. */
 #include <CoreFoundation/CoreFoundation.h>
 #include <IOKit/hid/IOHIDLib.h>
@@ -14,6 +14,7 @@
 #include <unistd.h>
 
 #include "obelisk_input_protocol.h"
+#include "edge_host.h"
 #include "edge_wire.h"
 #include "edge_overlay.h"
 
@@ -29,6 +30,7 @@ struct client {
 static struct client clients[8];
 static IOHIDDeviceRef pad;
 static uint32_t last_id;
+static uint32_t added_type;
 static struct edge_added added;
 static uint8_t input_buffer[sizeof(((struct edge_packet *)0)->data)];
 static volatile sig_atomic_t stopping;
@@ -120,7 +122,7 @@ static void handle(struct client *c, struct si_hdr h, const uint8_t *data)
         hello.pid = getpid();
         c->ready = true;
         event(c, SI_EV_HELLO, &hello, sizeof(hello));
-        if (c->ready && pad) event(c, EDGE_ADDED, &added, sizeof(added));
+        if (c->ready && pad) event(c, added_type, &added, sizeof(added));
     } else if (h.type == EDGE_OUTPUT && h.len == sizeof(struct edge_packet) && pad) {
         struct edge_packet p;
         memcpy(&p, data, sizeof(p));
@@ -267,7 +269,7 @@ static void attach(void *context, IOReturn status, void *sender, IOHIDDeviceRef 
     feature(0x20, added.firmware, sizeof(added.firmware));
     LOG("USB 054c:0df2 descriptor=%u features: %s %s %s", added.size,
         added.calibration[0] ? "05" : "--", added.pairing[0] ? "09" : "--", added.firmware[0] ? "20" : "--");
-    broadcast(EDGE_ADDED, &added, sizeof(added));
+    broadcast(added_type, &added, sizeof(added));
     IOHIDDeviceRegisterInputReportCallback(pad, input_buffer, sizeof(input_buffer), input, pad);
     IOHIDDeviceScheduleWithRunLoop(pad, CFRunLoopGetCurrent(), kCFRunLoopDefaultMode);
 }
@@ -312,9 +314,9 @@ static IOHIDManagerRef monitor_edges(void)
     return manager;
 }
 
-int main(int argc, char **argv)
+int edge_host_run(const char *dir, bool as_dualsense)
 {
-    if (argc != 3 || strcmp(argv[1], "--dir")) { LOG("usage: obelisk-input --dir <private-dir>"); return 2; }
+    added_type = as_dualsense ? EDGE_ADDED_DUALSENSE : EDGE_ADDED;
     pid_t parent = getppid();
     signal(SIGTERM, stop);
     signal(SIGHUP, stop);
@@ -322,7 +324,7 @@ int main(int argc, char **argv)
     signal(SIGPIPE, SIG_IGN);
     umask(0077);
     struct sockaddr_un address = {.sun_family = AF_UNIX};
-    CFFileDescriptorRef listener = listen_local(argv[2], &address);
+    CFFileDescriptorRef listener = listen_local(dir, &address);
     if (!listener) return 1;
     IOHIDManagerRef manager = monitor_edges();
     if (manager) {
@@ -330,7 +332,8 @@ int main(int argc, char **argv)
             LOG("cannot subscribe to the Obelisk overlay");
             overlay_token = NOTIFY_TOKEN_INVALID;
         }
-        LOG("listening for Wine on input.sock and USB Edge 054c:0df2");
+        LOG("listening for Wine on input.sock and USB Edge 054c:0df2 (mode %s)",
+            as_dualsense ? "dualsense" : "usb-edge");
         while (!stopping && parent > 1 && parent == getppid())
             CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, false);
         IOHIDManagerUnscheduleFromRunLoop(manager, CFRunLoopGetCurrent(), kCFRunLoopDefaultMode);

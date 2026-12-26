@@ -4,7 +4,7 @@
 #ifndef EDGE_WIRE_H
 #define EDGE_WIRE_H
 
-enum { EDGE_ADDED = 110, EDGE_INPUT = 111, EDGE_OUTPUT = 112 };
+enum { EDGE_ADDED = 110, EDGE_INPUT = 111, EDGE_OUTPUT = 112, EDGE_ADDED_DUALSENSE = 113 };
 enum { EDGE_VENDOR = 0x054c, EDGE_PRODUCT = 0x0df2 };
 
 struct edge_added {

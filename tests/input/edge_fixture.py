@@ -10,6 +10,7 @@ def packet(kind, payload):
 
 
 def send_fixture():
+    added_type = 113 if os.getenv("OBELISK_CONTROLLER_MODE") == "dualsense" else 110
     # Deliberately minimal test descriptor: six axes, buttons, padding,
     # a volatile output and two static feature reports. No Sony data.
     desc = bytes.fromhex(
@@ -33,7 +34,7 @@ def send_fixture():
                     if len(hello) != 16 or struct.unpack("<III", hello[:12]) != (1, 8, 1):
                         continue
                     client.sendall(packet(101, struct.pack("<II", 1, os.getpid())))
-                    client.sendall(packet(110, announcement))
+                    client.sendall(packet(added_type, announcement))
                     import time
                     seq = echo = 0
                     while True:
