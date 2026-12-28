@@ -237,20 +237,41 @@ MTLD3D9Device::bind_program_textures(UINT first, UINT count, const ShaderBinding
     if (!samplers[slot])
       return D3DERR_INVALIDCALL;
   }
-  for (UINT mask = changed | stale; mask;) {
-    const UINT slot = std::countr_zero(mask);
-    const UINT run = std::countr_one(mask >> slot);
-    if (first == 0) {
-      context_->PSSetShaderResources(slot, run, views + slot);
-      context_->PSSetSamplers(slot, run, samplers + slot);
-    } else {
-      context_->VSSetShaderResources(slot - first, run, views + slot);
-      context_->VSSetSamplers(slot - first, run, samplers + slot);
+  // A texture switch often leaves its sampler unchanged, and filtering
+  // changes usually leave the view unchanged. Submit independent runs.
+  auto bind_runs = [&](auto &bound, UINT &known, auto &objects, auto submit) {
+    UINT pending = 0;
+    for (UINT mask = changed | stale; mask; mask &= mask - 1) {
+      const UINT slot = std::countr_zero(mask);
+      const UINT bit = 1u << slot;
+      if (!(known & bit) || bound[slot].Get() != objects[slot]) {
+        bound[slot] = objects[slot];
+        pending |= bit;
+      }
     }
-    mask &= ~(((1u << run) - 1) << slot);
-  }
+    known |= pending;
+    while (pending) {
+      const UINT slot = std::countr_zero(pending);
+      const UINT run = std::countr_one(pending >> slot);
+      submit(slot - first, run, objects + slot);
+      pending &= ~(((1u << run) - 1) << slot);
+    }
+  };
+  auto &bound = d3d11_bound_;
+  bind_runs(bound.views, bound.known_views, views, [&](UINT slot, UINT run, auto objects) {
+    if (first == 0)
+      context_->PSSetShaderResources(slot, run, objects);
+    else
+      context_->VSSetShaderResources(slot, run, objects);
+  });
+  bind_runs(bound.samplers, bound.known_samplers, samplers, [&](UINT slot, UINT run, auto objects) {
+    if (first == 0)
+      context_->PSSetSamplers(slot, run, objects);
+    else
+      context_->VSSetSamplers(slot, run, objects);
+  });
   dirty_textures_ = (dirty_textures_ & ~changed) | attachments;
-  attached_textures_ = (attached_textures_ & ~changed) | attachments;
+  attached_textures_ = (attached_textures_ & ~(changed | stale)) | attachments;
   bound_textures_ = (bound_textures_ & ~stale) | changed;
   blank_textures_ = (blank_textures_ & ~(stale | changed)) | blank;
   blank_whites_ = (blank_whites_ & ~changed) | (whites & changed);

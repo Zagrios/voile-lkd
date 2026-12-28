@@ -66,6 +66,7 @@ MTLD3D9Device::release_stream(UINT stream) {
     streams_[stream].buffer->release_private_ref();
   streams_[stream].source = nullptr;
   streams_[stream].buffer = nullptr;
+  active_streams_ &= ~(1u << stream);
   dirty_streams_ |= 1u << stream;
 }
 
@@ -354,8 +355,9 @@ MTLD3D9Device::prepare_draw() {
     generate_levels();
   if (FAILED(hr = upload_open_buffers()))
     return hr;
-  // one thread draws at a time, so the count needs no locked add
-  draws_.store(draws_.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
+  // An unchanged binding still consumes the current allocation on every draw.
+  for (UINT mask = active_streams_; mask; mask &= mask - 1)
+    streams_[std::countr_zero(mask)].buffer->mark_read();
   hr = prepare_shader_draw();
   if (attached_textures_)
     mark_attached_written();
@@ -440,7 +442,7 @@ MTLD3D9Device::CreateVertexBuffer(
 
   ComPtr<MTLD3D9VertexBuffer> result;
   result.Attach(new MTLD3D9VertexBuffer(
-      static_cast<IDirect3DDevice9 *>(this), draws_, buffer, context_, length, usage, pool, fvf
+      static_cast<IDirect3DDevice9 *>(this), buffer, context_, length, usage, pool, fvf
   ));
   *vertex_buffer = result.Detach();
   return S_OK;
@@ -480,7 +482,7 @@ MTLD3D9Device::CreateIndexBuffer(
 
   ComPtr<MTLD3D9IndexBuffer> result;
   result.Attach(new MTLD3D9IndexBuffer(
-      static_cast<IDirect3DDevice9 *>(this), draws_, buffer, context_, length, usage, pool, format
+      static_cast<IDirect3DDevice9 *>(this), buffer, context_, length, usage, pool, format
   ));
   *index_buffer = result.Detach();
   return S_OK;
@@ -554,6 +556,7 @@ MTLD3D9Device::SetStreamSource(UINT stream, IDirect3DVertexBuffer9 *buffer, UINT
     release_stream(stream);
     ours->add_private_ref();
     slot = {buffer, ours, offset, stride};
+    active_streams_ |= 1u << stream;
   } else if (offset != slot.offset || stride != slot.stride) {
     if (offset > slot.buffer->size())
       return D3DERR_INVALIDCALL;
@@ -594,12 +597,16 @@ MTLD3D9Device::SetStreamSourceFreq(UINT stream, UINT setting) {
   if (stream >= kMaxStreams || !setting || flags == kStreamFlags ||
       (stream == 0 && flags == D3DSTREAMSOURCE_INSTANCEDATA))
     return D3DERR_INVALIDCALL;
+  // The instance count on stream zero goes to DrawIndexedInstanced.
+  // Only a change to a per-instance input or its step rate changes the layout.
+  const UINT previous = stream_freq_[stream];
+  if (previous != setting && ((previous | setting) & D3DSTREAMSOURCE_INSTANCEDATA))
+    invalidate_shader_programs();
   stream_freq_[stream] = setting;
   if (flags == D3DSTREAMSOURCE_INSTANCEDATA)
     instanced_streams_mask_ |= 1u << stream;
   else
     instanced_streams_mask_ &= ~(1u << stream);
-  invalidate_shader_programs();
   if (recording_)
     record(StateKey{StateKey::StreamFrequency, stream, 0});
   return S_OK;
@@ -732,6 +739,7 @@ MTLD3D9Device::DrawIndexedPrimitive(
       return hr;
     start_index = 0;
   } else {
+    index_buffer_->mark_read();
     bind_index_buffer(index_buffer_->buffer(), index_size == 4 ? DXGI_FORMAT_R32_UINT : DXGI_FORMAT_R16_UINT, 0);
   }
   bind_topology(topology_of(type));

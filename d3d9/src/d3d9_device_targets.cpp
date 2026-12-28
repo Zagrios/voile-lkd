@@ -94,6 +94,8 @@ MTLD3D9Device::bind_targets(bool srgb) {
     if (null_target())
       targets[0] = nullptr;
   }
+  // Binding an output can implicitly unbind a conflicting shader view.
+  d3d11_bound_.known_views = 0;
   context_->OMSetRenderTargets(render_target_count_, targets, depth_stencil);
 }
 

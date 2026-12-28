@@ -835,8 +835,7 @@ private:
   };
   StreamSlot streams_[kMaxStreams];
   UINT dirty_streams_ = 0;
-  // read by the buffers' locks (Buffer9Storage)
-  std::atomic<UINT> draws_ = 0;
+  UINT active_streams_ = 0;
   HRESULT upload_open_buffers();
   void bind_streams();
   // stream zero of one draw: what vertex_ring_ was last given
@@ -1020,6 +1019,10 @@ private:
   struct BoundD3D11State {
     ComPtr<ID3D11VertexShader> vs;
     ComPtr<ID3D11PixelShader> ps;
+    ComPtr<ID3D11SamplerState> samplers[kTotalTextureStages];
+    ComPtr<ID3D11ShaderResourceView> views[kTotalTextureStages];
+    UINT known_samplers = 0;
+    UINT known_views = 0;
     ComPtr<ID3D11InputLayout> layout;
     ComPtr<ID3D11Buffer> vs_cbs[5];
     UINT vs_cb_first[5]{};
