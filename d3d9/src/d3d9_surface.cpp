@@ -122,6 +122,13 @@ MTLD3D9Surface::release_private_ref() {
   Object9::ReleasePrivate();
 }
 
+ULONG
+MTLD3D9Surface::public_references() const {
+  if (share_parent_)
+    return texture_of(static_cast<IDirect3DBaseTexture9 *>(share_parent_))->public_references();
+  return Object9::public_references();
+}
+
 HRESULT STDMETHODCALLTYPE MTLD3D9Surface::LockRect(D3DLOCKED_RECT *locked, const RECT *rect, DWORD flags) {
   if (!locked)
     return D3DERR_INVALIDCALL;

@@ -128,7 +128,7 @@ public:
   }
 
   // the references an application holds on the surface, apart from the device's: Reset needs them released
-  ULONG public_references() const { return Object9::public_references(); }
+  ULONG public_references() const;
 
   // an additional swap chain's back buffer names the chain as its container without owning it
   // the implicit back buffer and automatic depth-stencil surface are made at reference count 0 and freed by the device

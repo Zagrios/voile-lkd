@@ -23,6 +23,7 @@ struct IMTLD3D9Texture {
   // SetTexture holds a private reference so the bound texture's public count does not change (Wine's test_refcount)
   virtual void add_private_ref() = 0;
   virtual void release_private_ref() = 0;
+  virtual ULONG public_references() const = 0;
   // the view a draw samples it through, as sRGB for D3DSAMP_SRGBTEXTURE where its format has an sRGB view
   virtual ID3D11ShaderResourceView *view(bool srgb = false) = 0;
   // whether a draw may render into it, and the view of a copy of it for the draw that samples it at the same time, which
@@ -226,6 +227,7 @@ public:
   // IMTLD3D9Texture
   void add_private_ref() override { Object9::AddRefPrivate(); }
   void release_private_ref() override { Object9::ReleasePrivate(); }
+  ULONG public_references() const override { return Object9::public_references(); }
   ID3D11ShaderResourceView *view(bool srgb = false) override {
     return storage_.view(srgb);
   }
@@ -340,6 +342,7 @@ public:
 
   void add_private_ref() override { Object9::AddRefPrivate(); }
   void release_private_ref() override { Object9::ReleasePrivate(); }
+  ULONG public_references() const override { return Object9::public_references(); }
   ID3D11ShaderResourceView *view(bool srgb = false) override { return storage_.view(srgb); }
   bool attachable() const override { return storage_.attachable(); }
   ID3D11ShaderResourceView *copied_view(bool srgb, bool refresh) override { return storage_.copied_view(srgb, refresh); }
@@ -492,6 +495,7 @@ public:
 
   void add_private_ref() override { Object9::AddRefPrivate(); }
   void release_private_ref() override { Object9::ReleasePrivate(); }
+  ULONG public_references() const override { return Object9::public_references(); }
   ID3D11ShaderResourceView *view(bool srgb = false) override;
   ID3D11Texture2D *texture() override { return nullptr; }
   ID3D11Texture3D *volume() override { return storage_.texture(); }
