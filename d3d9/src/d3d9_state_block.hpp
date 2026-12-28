@@ -1,0 +1,119 @@
+// a created block selects its keys by type. a recorded block selects them through the setters called between
+// BeginStateBlock and EndStateBlock. in either case Capture refreshes only the selected states.
+#pragma once
+#include "d3d9_common.hpp"
+#include <array>
+#include <variant>
+#include <vector>
+
+namespace mullion::d3d9 {
+
+class MTLD3D9Device;
+
+// which state a block carries: the kind, the state of that kind (a D3DRENDERSTATETYPE, a stage, a sampler, a register),
+// and what the kind needs besides it (a texture stage state's type, a sampler state's, a constant range's length)
+struct StateKey {
+  enum Kind {
+    Render,
+    TextureStage,
+    Sampler,
+    Texture,
+    VertexShader,
+    PixelShader,
+    VertexConstantF,
+    VertexConstantI,
+    VertexConstantB,
+    PixelConstantF,
+    PixelConstantI,
+    PixelConstantB,
+    Transform,
+    Light,
+    LightEnable,
+    Material,
+    FVF,
+    Declaration,
+    Stream,
+    StreamFrequency,
+    Indices,
+    Viewport,
+    Scissor,
+    ClipPlane,
+  };
+  Kind kind = Render;
+  UINT index = 0;
+  UINT index2 = 0;
+
+  bool operator==(const StateKey &other) const {
+    return kind == other.kind && index == other.index && index2 == other.index2;
+  }
+};
+
+struct CapturedStream {
+  ComPtr<IDirect3DVertexBuffer9> buffer;
+  UINT offset;
+  UINT stride;
+};
+
+// boolean shader constants are WINBOOLs (int), one per register instead of four.
+using StateValue = std::variant<
+    DWORD, UINT, WINBOOL, std::array<float, 4>, std::vector<float>, std::vector<int>,
+    D3DMATRIX, D3DLIGHT9, D3DMATERIAL9, D3DVIEWPORT9, RECT, CapturedStream,
+    ComPtr<IDirect3DBaseTexture9>, ComPtr<IDirect3DVertexShader9>, ComPtr<IDirect3DPixelShader9>,
+    ComPtr<IDirect3DVertexDeclaration9>, ComPtr<IDirect3DIndexBuffer9>>;
+
+class MTLD3D9StateBlock final : private Object9, public IDirect3DStateBlock9 {
+public:
+  // counted_device: CreateStateBlock/EndStateBlock results hold a visible device reference; BeginStateBlock's
+  // temporary snapshot must not (Wine device.c BeginStateBlock leaves the device count unchanged)
+  MTLD3D9StateBlock(MTLD3D9Device *device, D3DSTATEBLOCKTYPE type, bool counted_device = true);
+
+  // IUnknown
+  HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **object) override;
+  ULONG STDMETHODCALLTYPE AddRef() override { return Object9::AddRef(); }
+  ULONG STDMETHODCALLTYPE Release() override { return Object9::Release(); }
+
+  // IDirect3DStateBlock9
+  HRESULT STDMETHODCALLTYPE GetDevice(IDirect3DDevice9 **device) override;
+  HRESULT STDMETHODCALLTYPE Capture() override;
+  HRESULT STDMETHODCALLTYPE Apply() override;
+
+  // the states `type` names, with the values the device holds now: what CreateStateBlock makes a block of
+  HRESULT capture_all();
+  // the states a recording touched, with the values captured when each setter ran: what EndStateBlock makes a block of
+  HRESULT capture_recorded(const std::vector<StateKey> &keys, const std::vector<StateValue> &values);
+  // the value of one state as the device holds it now (used while recording a setter)
+  HRESULT read_key(const StateKey &key, StateValue &value) {
+    return read(key, value);
+  }
+  // the value stored in this block for one key (the BeginStateBlock snapshot's captured defaults)
+  HRESULT stored_key(const StateKey &key, StateValue &value) const {
+    for (size_t at = 0; at < keys_.size(); at++) {
+      if (keys_[at] == key) {
+        value = values_[at];
+        return S_OK;
+      }
+    }
+    return D3DERR_INVALIDCALL;
+  }
+
+private:
+  // the value of one state, as the device holds it now
+  HRESULT read(const StateKey &key, StateValue &value);
+  // the device set back to one state's value
+  HRESULT write(const StateKey &key, const StateValue &value);
+
+  // the device that made the block is held through a private reference (DeviceChildRef), so a block kept after the
+  // application released its device still has one to answer GetDevice with
+  MTLD3D9Device *device_ = nullptr;
+  DeviceChildRef device_ref_;
+  D3DSTATEBLOCKTYPE type_ = D3DSBT_ALL;
+  // whether this block came from BeginStateBlock/EndStateBlock rather than CreateStateBlock: Capture() updates a
+  // recorded block's stream offset, while a created all-state block keeps the offset it was made with (Wine d3d9)
+  bool recorded_ = false;
+  std::vector<StateKey> keys_;
+  std::vector<StateValue> values_;
+};
+
+extern const IID IID_IMTLD3D9StateBlock;
+
+} // namespace mullion::d3d9

@@ -1,0 +1,93 @@
+/*
+ * This file is part of DXMT, Copyright (c) 2023 Feifan He
+ *
+ * Derived from a part of DXVK (originally under zlib License),
+ * Copyright (c) 2017 Philip Rebohle
+ * Copyright (c) 2019 Joshua Ashton
+ *
+ * See <https://github.com/doitsujin/dxvk/blob/master/LICENSE>
+ */
+
+#pragma once
+
+#include <string>
+
+namespace mullion::env {
+
+#ifdef _WIN32
+constexpr char PlatformDirSlash = '\\';
+#else
+constexpr char PlatformDirSlash = '/';
+#endif
+
+/**
+ * \brief Gets environment variable
+ *
+ * If the variable is not defined, this will return
+ * an empty string. Note that environment variables
+ * may be defined with an empty value.
+ * \param [in] name Name of the variable
+ * \returns Value of the variable
+ */
+std::string getEnvVar(const char *name);
+
+/**
+ * \brief Whether the features only a VR runtime needs are on
+ *
+ * MULLION_METALVR, set to anything but 0 by what runs a VR runtime
+ * (MetalVR sets it for SteamVR and the applications it starts).
+ * Without it Mullion behaves as it does for every other program.
+ */
+bool metalVR();
+
+/**
+ * \brief Checks whether a file name has a given extension
+ *
+ * \param [in] name File name
+ * \param [in] ext Extension to match, in lowercase letters
+ * \returns Position of the extension within the file name, or
+ *    \c std::string::npos if the file has a different extension
+ */
+size_t matchFileExtension(const std::string &name, const char *ext);
+
+/**
+ * \brief Gets the executable name
+ *
+ * Returns the base name (not the full path) of the
+ * program executable, including the file extension.
+ * This function should be used to identify programs.
+ * \returns Executable name
+ */
+std::string getExeName();
+
+/**
+ * \brief Gets the executable name without extension
+ *
+ * Same as \ref getExeName but without the file extension.
+ * \returns Executable name
+ */
+std::string getExeBaseName();
+
+/**
+ * \brief Gets full path to executable
+ * \returns Path to executable
+ */
+std::string getExePath();
+
+/**
+ * \brief Sets name of the calling thread
+ * \param [in] name Thread name
+ */
+void setThreadName(const std::string &name);
+
+/**
+ * \brief Creates a directory
+ *
+ * \param [in] path Path to directory
+ * \returns \c true on success
+ */
+bool createDirectory(const std::string &path);
+
+std::string getUnixPath(const std::string &path);
+
+} // namespace mullion::env
