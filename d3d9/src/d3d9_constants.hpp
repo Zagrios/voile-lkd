@@ -113,6 +113,7 @@ public:
     if (!memcmp(registers, data, bytes))
       return;
     memcpy(registers, data, bytes);
+    ++write_gen_;
     for (auto &b : buckets_)
       b.current = std::min(b.current, start);
     ring_current_ = std::min(ring_current_, start);
@@ -127,6 +128,7 @@ public:
   void
   reset() {
     std::ranges::fill(values_, T{});
+    ++write_gen_;
     for (auto &b : buckets_)
       b.current = 0;
     ring_current_ = 0;
@@ -222,6 +224,10 @@ public:
   num_constants() const {
     return using_ring_ ? ring_num_ : 0u;
   }
+  uint64_t
+  write_gen() const {
+    return write_gen_;
+  }
 
 private:
   struct Bucket {
@@ -233,6 +239,7 @@ private:
   Bucket buckets_[6];
   UINT active_ = 0;
   UINT written_ = 0;
+  uint64_t write_gen_ = 1;
   uint64_t ring_gen_ = 0;
   UINT ring_first_ = 0;
   UINT ring_num_ = 0;
@@ -294,10 +301,15 @@ public:
   num_constants() const {
     return using_ring_ ? ring_num_ : 0u;
   }
+  uint64_t
+  write_gen() const {
+    return write_gen_;
+  }
 
 private:
   ComPtr<ID3D11Buffer> buffer_;
   std::vector<char> contents_;
+  uint64_t write_gen_ = 1;
   uint64_t ring_gen_ = 0;
   UINT ring_first_ = 0;
   UINT ring_num_ = 0;

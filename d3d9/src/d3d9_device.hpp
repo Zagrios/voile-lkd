@@ -962,12 +962,29 @@ private:
   // binds the slots of one stage, `count` from `first`, that changed since they were last bound
   HRESULT bind_program_textures(UINT first, UINT count, const ShaderBindings &program);
   HRESULT bind_pixel_program(const PixelProgram &program, ShaderConstants &constants);
-  HRESULT bind_vertex_program(const VertexProgram &program, ShaderConstants &constants, const float *planes);
+  HRESULT bind_vertex_program(
+      const VertexProgram &program, ShaderConstants &constants, const float *planes,
+      const IMTLD3D9VertexShader *shader
+  );
   // the viewport every draw is placed in and cut by (d3d9_device_shader.cpp)
   void bind_viewport_state();
   std::unordered_map<FixedVertexKey, ComPtr<MTLD3D9VertexShader>, FixedKeyHash<FixedVertexKey>> fixed_vertex_shaders_;
   std::unordered_map<FixedPixelKey, ComPtr<MTLD3D9PixelShader>, FixedKeyHash<FixedPixelKey>> fixed_pixel_shaders_;
   ShaderConstants fixed_vertex_constants_, fixed_pixel_constants_;
+  // Per-draw GPU upload cache for vertex shaders that combine `def`/`defi` with relative c[]/i[] addressing, so
+  // shader-local `def` constants are overlaid without mutating `vertex_constants_`.
+  struct DefOverlayCache {
+    ComPtr<ID3D11Buffer> buffer;
+    UINT capacity = 0;
+    const IMTLD3D9VertexShader *shader = nullptr;
+    uint64_t write_gen = 0;
+    uint64_t ring_gen = 0;
+    UINT count = 0;
+    UINT ring_first = 0;
+    UINT ring_num = 0;
+    bool using_ring = false;
+  };
+  DefOverlayCache vs_def_floats_, vs_def_ints_;
   // the programs of the last draw that ran the fixed function's, and what the state changed of them since
   struct {
     FixedPixelKey key;

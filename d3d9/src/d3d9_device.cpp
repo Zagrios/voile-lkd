@@ -834,6 +834,8 @@ MTLD3D9Device::discard_backend() {
   ps_bump_constants_ = {};
   vs_clip_planes_ = {};
   vs_viewport_ = {};
+  vs_def_floats_ = {};
+  vs_def_ints_ = {};
   fixed_vertex_ = {};
   fixed_pixel_ = {};
   fixed_vertex_shaders_.clear();

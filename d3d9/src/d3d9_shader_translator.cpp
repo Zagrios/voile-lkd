@@ -316,7 +316,8 @@ public:
     out.inputs = inputs_;
     out.outputs = outputs_;
     out.bindings = {sampled_,        writer_->buffer_mask(), float_constants_, int_constants_,
-                    bool_constants_, sampler_cube_,          sampler_volume_};
+                    bool_constants_, sampler_cube_,          sampler_volume_,  relative_floats_,
+                    relative_ints_};
     return true;
   }
 
@@ -1091,7 +1092,7 @@ private:
       auto written_default = [this](const OutputUsage &usage) -> std::array<float, 4> {
         if (usage.usage == D3DDECLUSAGE_COLOR && usage.usage_index == 0 && code_.major < 3)
           return {1.0f, 1.0f, 1.0f, 1.0f};
-        if (usage.usage == D3DDECLUSAGE_COLOR && code_.major >= 3)
+        if (code_.major >= 3)
           return {0.0f, 0.0f, 0.0f, 0.0f};
         return {0.0f, 0.0f, 0.0f, 1.0f};
       };
@@ -2888,7 +2889,11 @@ private:
           D3D10_SB_OPCODE_MUL, false, {dxbc::dest_temp(temp), raw, dxbc::src_temp(mod_base_ + 8, 0x00)}
       );
     } else if (kind == kModNot) {
-      writer_->instruction(D3D10_SB_OPCODE_NOT, false, {dxbc::dest_temp(temp), raw});
+      // Logical NOT: D3D9 WINBOOL constants store 1/0 (not ~0/0), so bitwise NOT of 1 (0xFFFFFFFE) would stay
+      // non-zero in if_nz. IEQ against 0 yields ~0 for 0 and 0 for any non-zero value (works for both b# and p0).
+      writer_->instruction(
+          D3D10_SB_OPCODE_IEQ, false, {dxbc::dest_temp(temp), raw, dxbc::src_immediate_int(0, 0, 0, 0)}
+      );
     } else {
       reason_ = "a source modifier this translator does not read";
       return false;
@@ -3113,6 +3118,7 @@ private:
         if (!address_of(p, index_temp, component))
           return false;
         float_constants_ = float_limit_;
+        relative_floats_ = true;
         if (software_) {
           out = dxbc::src_temp(indexed_float(p.regnum, index_temp, component), p.swizzle, modifier);
           return true;
@@ -3136,6 +3142,7 @@ private:
         if (!address_of(p, index_temp, component))
           return false;
         int_constants_ = int_limit_;
+        relative_ints_ = true;
         out = dxbc::src_constant_relative(kIntSlot, p.regnum, index_temp, p.swizzle, modifier, component);
         return true;
       }
@@ -3320,6 +3327,8 @@ private:
   UINT float_constants_ = 0;
   UINT int_constants_ = 0;
   UINT bool_constants_ = 0;
+  bool relative_floats_ = false;
+  bool relative_ints_ = false;
   UINT declared_samplers_ = 0;
   UINT sampler_cube_ = 0;
   UINT sampler_volume_ = 0;

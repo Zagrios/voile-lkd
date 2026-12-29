@@ -365,7 +365,9 @@ MTLD3D9Device::bind_pixel_program(const PixelProgram &program, ShaderConstants &
 }
 
 HRESULT
-MTLD3D9Device::bind_vertex_program(const VertexProgram &program, ShaderConstants &constants, const float *planes) {
+MTLD3D9Device::bind_vertex_program(
+    const VertexProgram &program, ShaderConstants &constants, const float *planes, const IMTLD3D9VertexShader *shader
+) {
   const auto &used = program.bindings;
   auto *device = d3d11_device_.Get();
   auto *ctx = context_.Get();
@@ -373,11 +375,62 @@ MTLD3D9Device::bind_vertex_program(const VertexProgram &program, ShaderConstants
     ConstantRing *ring = (use_constant_ring_ && used.floats <= kFloatConstants && !used.reads(kFarFloatSlot))
         ? &constant_ring_
         : nullptr;
+    const bool overlay_floats = used.floats && used.relative_floats && shader && !shader->def_floats().empty();
+    const bool overlay_ints = used.reads(kIntSlot) && used.relative_ints && shader && !shader->def_ints().empty();
+    auto upload_overlay = [&](DefOverlayCache &cache, auto &table, const auto &defs, UINT regs) -> HRESULT {
+      const bool want_ring = ring && regs <= kFloatConstants;
+      const uint64_t rgen = want_ring ? ring->generation() : 0u;
+      if (cache.shader == shader && cache.write_gen == table.write_gen() && cache.using_ring == want_ring &&
+          (!want_ring || cache.ring_gen == rgen) && regs <= cache.count && (want_ring || cache.buffer))
+        return S_OK;
+      using Elem = std::remove_cv_t<std::remove_pointer_t<decltype(table.read(0))>>;
+      const UINT total_elems = regs * 4u;
+      const UINT bytes = total_elems * sizeof(Elem);
+      Elem stack_buf[kFloatConstants * 4u];
+      std::vector<Elem> heap_buf;
+      Elem *dst = stack_buf;
+      if (total_elems > std::size(stack_buf)) {
+        heap_buf.resize(total_elems);
+        dst = heap_buf.data();
+      }
+      memcpy(dst, table.read(0), bytes);
+      for (const auto &d : defs) {
+        if (d.reg < regs)
+          memcpy(dst + size_t(d.reg) * 4u, d.value, 4u * sizeof(Elem));
+      }
+      HRESULT res = S_OK;
+      if (want_ring) {
+        res = ring->allocate(device, ctx, dst, bytes, cache.ring_first, cache.ring_num, cache.ring_gen);
+      } else {
+        if (!cache.buffer || cache.capacity < regs) {
+          cache.buffer.Reset();
+          const UINT cap = std::min(table.registers(), std::max(16u, std::bit_ceil(regs)));
+          std::vector<Elem> full(size_t(cap) * 4u);
+          memcpy(full.data(), dst, bytes);
+          res = update_constants(device, ctx, cache.buffer, full.data(), cap * 4u * sizeof(Elem), cap * 4u * sizeof(Elem));
+          if (SUCCEEDED(res))
+            cache.capacity = cap;
+        } else {
+          res = update_constants(device, ctx, cache.buffer, dst, cache.capacity * 4u * sizeof(Elem), bytes);
+        }
+      }
+      if (SUCCEEDED(res)) {
+        cache.shader = shader;
+        cache.write_gen = table.write_gen();
+        cache.count = regs;
+        cache.using_ring = want_ring;
+      }
+      return res;
+    };
     HRESULT hr = S_OK;
-    if (used.floats)
-      hr = constants.floats.upload_ring(device, ctx, ring, used.floats);
-    if (SUCCEEDED(hr) && used.reads(kIntSlot))
-      hr = constants.ints.upload_ring(device, ctx, ring, used.ints);
+    if (used.floats) {
+      hr = overlay_floats ? upload_overlay(vs_def_floats_, constants.floats, shader->def_floats(), used.floats)
+                          : constants.floats.upload_ring(device, ctx, ring, used.floats);
+    }
+    if (SUCCEEDED(hr) && used.reads(kIntSlot)) {
+      hr = overlay_ints ? upload_overlay(vs_def_ints_, constants.ints, shader->def_ints(), used.ints)
+                        : constants.ints.upload_ring(device, ctx, ring, used.ints);
+    }
     if (SUCCEEDED(hr) && used.reads(kBoolSlot))
       hr = constants.bools.upload_ring(device, ctx, ring, used.bools);
     if (SUCCEEDED(hr) && used.reads(kClipSlot))
@@ -388,23 +441,43 @@ MTLD3D9Device::bind_vertex_program(const VertexProgram &program, ShaderConstants
     }
     if (FAILED(hr))
       return hr;
+    ID3D11Buffer *float_buf =
+        !used.floats ? nullptr
+        : overlay_floats ? (vs_def_floats_.using_ring && ring ? ring->buffer() : vs_def_floats_.buffer.Get())
+                         : constants.floats.bound_buffer(ring);
+    const UINT float_first = !used.floats ? 0u
+                             : overlay_floats ? (vs_def_floats_.using_ring ? vs_def_floats_.ring_first : 0u)
+                                              : constants.floats.first_constant();
+    const UINT float_num = !used.floats ? 0u
+                           : overlay_floats ? (vs_def_floats_.using_ring ? vs_def_floats_.ring_num : 0u)
+                                            : constants.floats.num_constants();
+    ID3D11Buffer *int_buf =
+        !used.reads(kIntSlot) ? nullptr
+        : overlay_ints ? (vs_def_ints_.using_ring && ring ? ring->buffer() : vs_def_ints_.buffer.Get())
+                       : constants.ints.bound_buffer(ring);
+    const UINT int_first = !used.reads(kIntSlot) ? 0u
+                           : overlay_ints ? (vs_def_ints_.using_ring ? vs_def_ints_.ring_first : 0u)
+                                          : constants.ints.first_constant();
+    const UINT int_num = !used.reads(kIntSlot) ? 0u
+                         : overlay_ints ? (vs_def_ints_.using_ring ? vs_def_ints_.ring_num : 0u)
+                                        : constants.ints.num_constants();
     ID3D11Buffer *buffers[] = {
-        used.floats ? constants.floats.bound_buffer(ring) : nullptr,
-        used.reads(kIntSlot) ? constants.ints.bound_buffer(ring) : nullptr,
+        float_buf,
+        int_buf,
         used.reads(kBoolSlot) ? constants.bools.bound_buffer(ring) : nullptr,
         used.reads(kClipSlot) ? vs_clip_planes_.bound_buffer(ring) : nullptr,
         used.reads(kViewportSlot) ? vs_viewport_.bound_buffer(ring) : nullptr,
     };
     const UINT firsts[] = {
-        used.floats ? constants.floats.first_constant() : 0u,
-        used.reads(kIntSlot) ? constants.ints.first_constant() : 0u,
+        float_first,
+        int_first,
         used.reads(kBoolSlot) ? constants.bools.first_constant() : 0u,
         used.reads(kClipSlot) ? vs_clip_planes_.first_constant() : 0u,
         used.reads(kViewportSlot) ? vs_viewport_.first_constant() : 0u,
     };
     const UINT nums[] = {
-        used.floats ? constants.floats.num_constants() : 0u,
-        used.reads(kIntSlot) ? constants.ints.num_constants() : 0u,
+        float_num,
+        int_num,
         used.reads(kBoolSlot) ? constants.bools.num_constants() : 0u,
         used.reads(kClipSlot) ? vs_clip_planes_.num_constants() : 0u,
         used.reads(kViewportSlot) ? vs_viewport_.num_constants() : 0u,
@@ -885,7 +958,7 @@ MTLD3D9Device::prepare_shader_draw() {
     float clip_planes[DeviceState::kClipPlanes * 4];
     if (rs.clip_plane_enable())
       state_.clip_space_planes(false, clip_planes);
-    HRESULT hr = bind_vertex_program(*cached_vertex_program_, vertex_constants_, clip_planes);
+    HRESULT hr = bind_vertex_program(*cached_vertex_program_, vertex_constants_, clip_planes, drawn_vertex_);
     if (SUCCEEDED(hr))
       hr = bind_pixel_program(*cached_pixel_program_, pixel_constants_);
     if (use_constant_ring_)
@@ -1003,7 +1076,7 @@ MTLD3D9Device::prepare_shader_draw() {
     invalidate_shader_programs();
   }
   HRESULT hr = bind_vertex_program(
-      *vertex_program, game_vertex ? vertex_constants_ : fixed_vertex_constants_, clip_planes
+      *vertex_program, game_vertex ? vertex_constants_ : fixed_vertex_constants_, clip_planes, game_vertex
   );
   if (SUCCEEDED(hr))
     hr = bind_pixel_program(*pixel_program, pixel_shader_ ? pixel_constants_ : fixed_pixel_constants_);

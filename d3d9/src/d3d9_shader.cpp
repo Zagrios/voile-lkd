@@ -220,8 +220,6 @@ FogSource
 fog_of(const ShaderCode &code) {
   if (shader_writes(code, D3DSPR_RASTOUT, D3DSRO_FOG, D3DDECLUSAGE_FOG, 0))
     return FogSource::FogCoord;
-  if (shader_writes(code, D3DSPR_ATTROUT, 1, D3DDECLUSAGE_COLOR, 1))
-    return FogSource::Specular;
   return code.major < 2 ? FogSource::Full : FogSource::None;
 }
 
@@ -372,6 +370,29 @@ MTLD3D9VertexShader::MTLD3D9VertexShader(IDirect3DDevice9 *device, ShaderCode co
   // oFog is RASTOUT register 1 (Microsoft Learn, vs_1_1 / vs_2_0). Detect before the first draw so fog source
   // selection does not wait on a translated variant.
   vertex_fog_ = fog_of(code_);
+  // Collect shader-local def/defi constants once at creation so relative-indexed reads (c[a0.x + n]) can overlay
+  // them onto the per-draw upload copy without mutating the device's SetVertexShaderConstant* table.
+  const DWORD *tokens = code_.tokens.data();
+  const UINT count = (UINT)code_.tokens.size();
+  for (UINT at = 1; at < count;) {
+    const DWORD token = tokens[at];
+    const UINT opcode = token & D3DSI_OPCODE_MASK;
+    if (opcode == D3DSIO_END)
+      break;
+    const UINT length = instruction_length(tokens, at, count, code_.major);
+    if (at + 1 + length > count)
+      break;
+    if (opcode == D3DSIO_DEF && length >= 5) {
+      DefFloat entry{constant_register(tokens[at + 1]), {}};
+      memcpy(entry.value, &tokens[at + 2], sizeof(entry.value));
+      def_floats_.push_back(entry);
+    } else if (opcode == D3DSIO_DEFI && length >= 5) {
+      DefInt entry{constant_register(tokens[at + 1]), {}};
+      memcpy(entry.value, &tokens[at + 2], sizeof(entry.value));
+      def_ints_.push_back(entry);
+    }
+    at += 1 + length;
+  }
 }
 
 HRESULT
@@ -683,15 +704,10 @@ MTLD3D9Device::SetVertexShader(IDirect3DVertexShader9 *shader) {
   if (shader != vertex_shader_) {
     vertex_shader_ = shader;
     bound_vertex_ = static_cast<MTLD3D9VertexShader *>(shader);
+    vs_def_floats_.shader = nullptr;
+    vs_def_ints_.shader = nullptr;
     select_vertex_shader();
     invalidate_shader_programs();
-    if (bound_vertex_) {
-      // the def instructions a program carries set the constant registers when it is bound, which an application
-      // can overwrite with a later SetVertexShaderConstantF (wined3d's shader_apply_def_constants). the translated
-      // program reads a def'd constant directly as the immediate, but a relative address reads the constant buffer,
-      // which only has the registers' contents (Wine visual.c test_mova's c[a0.x + 3] over the def'd c0 to c6)
-      bound_vertex_->apply_def_constants(vertex_constants_);
-    }
   }
   if (recording_)
     record(StateKey{StateKey::VertexShader, 0, 0});

@@ -230,6 +230,16 @@ inline constexpr UINT kClipSlot = 3, kViewportSlot = 4;
 // c4096 and up, which a program software vertex processing runs reads: one constant buffer has 4096 rows
 inline constexpr UINT kFarFloatSlot = 5;
 
+struct DefFloat {
+  UINT reg;
+  float value[4];
+};
+
+struct DefInt {
+  UINT reg;
+  int32_t value[4];
+};
+
 struct ShaderBindings {
   UINT samplers = 0;
   UINT buffers = 0;
@@ -240,6 +250,8 @@ struct ShaderBindings {
   // the samplers declared as cubes and as volumes: every other one is 2D
   UINT cubes = 0;
   UINT volumes = 0;
+  bool relative_floats = false;
+  bool relative_ints = false;
 
   bool reads(UINT slot) const { return (buffers & (1u << slot)) != 0; }
 };
@@ -318,9 +330,10 @@ struct IMTLD3D9VertexShader {
   // survives a public Release that leaves it bound (Wine visual.c alphatest_test Releases then draws)
   virtual void incRef() = 0;
   virtual void decRef() = 0;
-  // the def instructions the program carries, in the constant register file binding it sets (wined3d applies a
-  // shader's def constants when it is bound, so a relative address reads them from the constant buffer it reads)
-  virtual void apply_def_constants(ShaderConstants &constants) = 0;
+  // shader-local def/defi constants, overlaid only on the GPU upload copy when the shader indexes c[]/i[] relatively
+  // (D3D9 def constants are local to the shader and must never mutate the device's SetVertexShaderConstant* table)
+  virtual const std::vector<DefFloat> &def_floats() const = 0;
+  virtual const std::vector<DefInt> &def_ints() const = 0;
 };
 
 // and what it asks a pixel shader for: the D3D11 pixel shader its program is translated to, for the alpha test and fog
@@ -369,44 +382,8 @@ public:
   ) override;
   FogSource vertex_fog() override { return vertex_fog_; }
   bool software() override { return code_.software; }
-  // the def instructions the program carries, in the constant register file binding it sets (wined3d applies a
-  // shader's def constants when it is bound, so a relative address reads them from the constant buffer it reads)
-  void
-  apply_def_constants(ShaderConstants &constants) override {
-    // D3DSIO_DEF, D3DSIO_DEFI, D3DSIO_DEFB, D3DSIO_END, D3DSIO_COMMENT (d3d9types.h)
-    constexpr UINT kDef = 81, kDefi = 48, kDefb = 47, kEnd = 0xFFFF, kComment = 0xFFFE;
-    const DWORD *tokens = code_.tokens.data();
-    const UINT count = (UINT)code_.tokens.size();
-    for (UINT at = 1; at < count;) {
-      const DWORD token = tokens[at];
-      const UINT opcode = token & 0xFFFF;
-      if (opcode == kEnd)
-        break;
-      if (opcode == kComment) {
-        at += 1 + ((token >> 16) & 0x7FFF);
-        continue;
-      }
-      const UINT length = instruction_length(tokens, at, count, code_.major);
-      if (at + 1 + length > count)
-        break;
-      if (length >= 5) {
-        const UINT reg = constant_register(tokens[at + 1]);
-        if (opcode == kDef) { // c# with the four floats the program carries
-          float value[4];
-          memcpy(value, &tokens[at + 2], sizeof(value));
-          constants.floats.write(reg, value, 1);
-        } else if (opcode == kDefi) {
-          int32_t value[4];
-          memcpy(value, &tokens[at + 2], sizeof(value));
-          constants.ints.write(reg, value, 1);
-        } else if (opcode == kDefb) {
-          const WINBOOL value = tokens[at + 2] ? TRUE : FALSE;
-          constants.bools.write(reg, &value, 1);
-        }
-      }
-      at += 1 + (opcode == kComment ? 0 : length);
-    }
-  }
+  const std::vector<DefFloat> &def_floats() const override { return def_floats_; }
+  const std::vector<DefInt> &def_ints() const override { return def_ints_; }
 
 private:
   // a game's shader holds the device that made it, so one kept after the application released its device still has one
@@ -414,6 +391,8 @@ private:
   IDirect3DDevice9 *device_ = nullptr;
   DeviceChildRef device_ref_;
   ShaderCode code_;
+  std::vector<DefFloat> def_floats_;
+  std::vector<DefInt> def_ints_;
   // false for a shader the device made for itself. the device holds it, so a reference back would keep both forever
   bool counted_device_ = true;
 
