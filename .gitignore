@@ -11,3 +11,7 @@ tests/*/bin-exec/
 wsd/bin/
 input/bin/
 guest/bin/
+d3d9/build/
+d3d9/bin/
+d3d10core/build/
+d3d10core/bin/
