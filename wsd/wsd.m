@@ -547,8 +547,10 @@ static void audio_clock_leave(WsdAudio *a) {
 @property(strong) NSMutableDictionary<NSNumber *, WsdBuffer *> *buffers;
 @property(strong) NSMutableDictionary<NSNumber *, WsdAudio *> *audio;
 @property(strong) NSMutableDictionary<NSNumber *, NSCursor *> *cursors; /* CURSOR_DEFINE */
+@property(strong) NSImage *programIcon;
 @property IOPMAssertionID displayAssertion; /* SCREEN_SAVER 0 holds the display on, kIOPMNullAssertionID otherwise */
 @property BOOL dead;
+- (void)updateAppIcon;
 - (void)send:(uint32_t)type payload:(const void *)p len:(uint32_t)n extra:(NSData *)extra;
 - (void)close;
 @end
@@ -1006,6 +1008,7 @@ static CAMetalLayer *make_metal_layer(void) {
       [self sendKey:modifiers[i] down:YES];
 }
 - (void)windowDidBecomeKey:(NSNotification *)n {
+  [self.client updateAppIcon];
   /* the window is key: a relative-mode window takes the pointer once it shows frames, whether it held it before or
    * its request came while the window was not key (see WSD_RELATIVE_MOUSE) */
   if (self.relative && !g_relative_global && !self.stalled) {
@@ -1112,6 +1115,7 @@ static CAMetalLayer *make_metal_layer(void) {
   if (front && front != self.window && front.level > self.window.level) self.window.level = front.level;
   if (activate) [self.window makeKeyAndOrderFront:nil];
   [self.window orderFrontRegardless]; /* cooperative activation may leave the app inactive */
+  if (!NSApp.keyWindow) [self.client updateAppIcon];
   adjust_levels(NSApp.active);
 }
 /* The client maximizes and restores the window itself (Win32 SC_MAXIMIZE) and then sets its frame. */
@@ -1700,7 +1704,18 @@ static CGPoint warp_point(WsdClient *c, int32_t x, int32_t y) {
   }
 }
 
-/* The Dock and Cmd-Tab icon of the whole server (one game per wsd): the client's program icon. */
+/* APP_ICON can precede or follow the first window. The Dock follows the key window, or a window shown
+ * while wsd is inactive. A helper without a window must never replace the game's icon. */
+- (void)updateAppIcon {
+  if (!self.programIcon) return;
+  for (WsdWindow *w in self.windows.allValues) {
+    if (w.window.keyWindow || (!NSApp.keyWindow && w.shown && w.window.canBecomeKeyWindow)) {
+      NSApp.applicationIconImage = self.programIcon;
+      return;
+    }
+  }
+}
+
 - (void)appIcon:(const struct wsd_app_icon *)a {
   if (!self.fdQueue.count) { [self error:WSD_APP_ICON code:-EBADF]; return; }
   int fd = self.fdQueue.firstObject.intValue;
@@ -1724,9 +1739,10 @@ static CGPoint warp_point(WsdClient *c, int32_t x, int32_t y) {
   CGColorSpaceRelease(srgb);
   CGDataProviderRelease(provider);
   if (!image) { [self error:WSD_APP_ICON code:-EINVAL]; return; }
-  NSApp.applicationIconImage = [[NSImage alloc] initWithCGImage:image size:NSZeroSize];
+  self.programIcon = [[NSImage alloc] initWithCGImage:image size:NSZeroSize];
   CGImageRelease(image);
   LOG("client %d: application icon %ux%u", self.pid, a->width, a->height);
+  [self updateAppIcon];
 }
 
 - (void)attachBuffer:(const struct wsd_buffer_attach *)a {

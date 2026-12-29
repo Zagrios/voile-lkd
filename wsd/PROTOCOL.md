@@ -90,7 +90,11 @@ All times are `clock_gettime_nsec_np(CLOCK_UPTIME_RAW)` nanoseconds, the same ti
 ## Application
 
 Obelisk starts wsd from a bundle named after the game (`CFBundleName`), so the menu bar, the Dock and Cmd-Tab show
-the game's name; APP_ICON gives its icon. The application menu has Hide and Quit. Quit (Cmd-Q, the Dock) sends
+the game's name. Each client can send `APP_ICON` before or after creating a window. The Dock and Cmd-Tab use
+the icon of the client that owns the key window. When no window is key, a visible window that can become key
+can supply the icon. A client without a window cannot replace it.
+
+The application menu has Hide and Quit. Quit (Cmd-Q, the Dock) sends
 `EV_CLOSE` to every window instead of ending the server under a running game; with no window it ends the server. A
 logout, restart or shutdown also sends `EV_CLOSE` and waits (`NSTerminateLater`): it goes on once the last client is
 gone, and is refused if a client is still there after 30 seconds. App Nap is off for as long as the server runs.
