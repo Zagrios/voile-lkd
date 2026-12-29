@@ -125,11 +125,13 @@ Texture9Storage::upload_dirty() {
 }
 
 // dynamic textures are lockable, not write-only. READONLY skips the upload on unlock.
+// MANAGED/SYSTEMMEM/SCRATCH accept DISCARD and NOOVERWRITE as no-op hints (D3DUSAGE_DYNAMIC|D3DPOOL_SYSTEMMEM
+// textures also lock sub-rectangles with D3DLOCK_NOOVERWRITE before UpdateTexture).
 static bool
-valid_texture_lock(bool dynamic, DWORD flags) {
-  constexpr DWORD common = D3DLOCK_READONLY | D3DLOCK_NOSYSLOCK | D3DLOCK_DISCARD | D3DLOCK_NO_DIRTY_UPDATE |
-                           D3DLOCK_DONOTWAIT;
-  if (flags & ~(common | (dynamic ? D3DLOCK_NOOVERWRITE : 0)))
+valid_texture_lock(DWORD flags) {
+  constexpr DWORD allowed = D3DLOCK_READONLY | D3DLOCK_NOSYSLOCK | D3DLOCK_DISCARD | D3DLOCK_NOOVERWRITE |
+                            D3DLOCK_NO_DIRTY_UPDATE | D3DLOCK_DONOTWAIT;
+  if (flags & ~allowed)
     return false;
   return !(flags & D3DLOCK_DISCARD) || !(flags & (D3DLOCK_READONLY | D3DLOCK_NOOVERWRITE));
 }
@@ -147,8 +149,8 @@ Texture9Storage::lock(UINT level, const RECT *rect, D3DLOCKED_RECT *locked, DWOR
   // locks GetCubeMapSurface of a default cube; the surface path must not crash on an empty shadow).
   if (!lockable_ || level >= level_count_ || level >= levels_.size() || !levels_[level].size)
     return D3DERR_INVALIDCALL;
-  // Managed/SYSTEMMEM/SCRATCH accept DISCARD as a no-op flag (Wine visual.c locks managed textures with DISCARD).
-  if (!valid_texture_lock(dynamic_, flags) || (dynamic_ && rect && (flags & D3DLOCK_DISCARD)))
+  // Managed/SYSTEMMEM/SCRATCH accept DISCARD and NOOVERWRITE as no-op hints.
+  if (!valid_texture_lock(flags) || (dynamic_ && rect && (flags & D3DLOCK_DISCARD)))
     return D3DERR_INVALIDCALL;
 
   Level &one = levels_[level];
@@ -1345,7 +1347,7 @@ Volume9Storage::lock(UINT level, const D3DBOX *box, D3DLOCKED_BOX *locked, DWORD
   locked->pBits = nullptr;
   if (!lockable_ || level >= levels_.size() || !std::holds_alternative<std::monostate>(lock_))
     return D3DERR_INVALIDCALL;
-  if (!valid_texture_lock(dynamic_, flags))
+  if (!valid_texture_lock(flags))
     return D3DERR_INVALIDCALL;
   if ((flags & D3DLOCK_DISCARD) && box)
     return D3DERR_INVALIDCALL;
