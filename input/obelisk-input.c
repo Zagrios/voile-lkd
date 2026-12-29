@@ -1,7 +1,8 @@
 /*
  * obelisk-input.c - Obelisk's input service: native arm64 process that reads the Mac's gamepads
- * with SDL3 and serves them to Wine's Obelisk bus over <dir>/input.sock.
- * Wire format: obelisk_input_protocol.h.
+ * with SDL3 by default and serves them to Wine's Obelisk bus over <dir>/input.sock.
+ * For a wired DualSense Edge, see EDGE.md and edge_host.c.
+ * Wire format: obelisk_input_protocol.h and the optional edge_wire.h extension.
  *
  * One thread: poll() on the listening socket and the clients, then SDL's events. SDL reads the
  * gamepads' reports when the loop asks it to, every millisecond while a gamepad is open (as SDL's own
@@ -32,6 +33,7 @@
 #include <unistd.h>
 
 #include "obelisk_input_protocol.h"
+#include "edge_host.h"
 
 #define LOG(...) do { fprintf(stderr, "obelisk-input: " __VA_ARGS__); fputc('\n', stderr); } while (0)
 
@@ -372,6 +374,10 @@ int main(int argc, char **argv) {
     if (!strcmp(argv[i], "--dir") && i + 1 < argc) dir = argv[++i];
   if (!dir) { fprintf(stderr, "usage: obelisk-input --dir <private-dir>\n"); return 2; }
   setvbuf(stderr, NULL, _IOLBF, 0);
+
+  const char *mode = getenv("OBELISK_CONTROLLER_MODE");
+  if (mode && !strcmp(mode, "usb-edge")) return edge_host_run(dir, false);
+  if (mode && !strcmp(mode, "dualsense")) return edge_host_run(dir, true);
 
   static char path[128];
   int ls = make_listener(dir, path, sizeof(path));
