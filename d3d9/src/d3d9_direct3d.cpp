@@ -255,16 +255,36 @@ public:
     set_ansi(identifier->DeviceName, ARRAYSIZE(identifier->DeviceName), output.DeviceName);
     set_ansi(identifier->Driver, ARRAYSIZE(identifier->Driver), L"Mullion");
     identifier->DriverVersion = version;
-    identifier->VendorId = description.VendorId;
-    identifier->DeviceId = description.DeviceId;
+    // Direct3D 9 games predate Apple Silicon and have no vendor-table entry for Apple's PCI ID (0x106B).
+    // Gamebryo titles such as Fallout: New Vegas fall back to the broken ps_2_0 ShaderPackage002 path and
+    // crash on cell load unless they see a known D3D9 GPU vendor. Report an AMD SM3.0 adapter ID (matching
+    // DXVK's standard spoof) whenever DXGI reports Apple Silicon.
+    DWORD vendor_id = description.VendorId;
+    DWORD device_id = description.DeviceId;
+    if (vendor_id == 0x106B) {
+      vendor_id = 0x1002;
+      device_id = 0x73DF;
+      set_ansi(identifier->Description, ARRAYSIZE(identifier->Description), L"AMD Radeon RX 6700 XT");
+#ifdef _WIN64
+      set_ansi(identifier->Driver, ARRAYSIZE(identifier->Driver), L"aticfx64.dll");
+#else
+      set_ansi(identifier->Driver, ARRAYSIZE(identifier->Driver), L"aticfx32.dll");
+#endif
+      if (!identifier->DriverVersion.QuadPart) {
+        identifier->DriverVersion.HighPart = (27u << 16) | 20u;
+        identifier->DriverVersion.LowPart = (14501u << 16) | 28009u;
+      }
+    }
+    identifier->VendorId = vendor_id;
+    identifier->DeviceId = device_id;
     identifier->SubSysId = description.SubSysId;
     identifier->Revision = description.Revision;
     // a device's identity, from the one the Metal bridge reports: not Windows'
     // GUID for a real card, since there is no card, but the same every run of
     // this build on the same Metal device
-    identifier->DeviceIdentifier.Data1 = description.VendorId;
-    identifier->DeviceIdentifier.Data2 = (WORD)description.DeviceId;
-    identifier->DeviceIdentifier.Data3 = (WORD)(description.DeviceId >> 16);
+    identifier->DeviceIdentifier.Data1 = vendor_id;
+    identifier->DeviceIdentifier.Data2 = (WORD)device_id;
+    identifier->DeviceIdentifier.Data3 = (WORD)(device_id >> 16);
     identifier->DeviceIdentifier.Data4[0] = (BYTE)description.AdapterLuid.LowPart;
     identifier->WHQLLevel = 0;
     return S_OK;
