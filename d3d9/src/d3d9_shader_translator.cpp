@@ -1047,13 +1047,28 @@ private:
       }
     } else {
       // one signature entry for each input the program declares and the declaration supplies, at the program's own
-      // register and under the declaration's semantic, which the input layout matches by name
-      for (const auto &entry : vs_inputs_) {
+      // register and under the declaration's semantic, which the input layout matches by name. if two input registers
+      // declare the same semantic/index, alias the second to the first so DXBC ISGN has unique semantics (DXMT's
+      // CreateInputLayout matches each layout element to only the first matching ISGN entry)
+      for (auto &entry : vs_inputs_) {
         if (!entry.second.supplied)
           continue;
+        const char *semantic = usage_name_of(entry.second.usage);
+        const UINT index = entry.second.usage_index;
+        UINT existing = UINT_MAX;
+        for (const auto &prev : inputs_) {
+          if (prev.index == index && prev.semantic == semantic) {
+            existing = prev.reg;
+            break;
+          }
+        }
+        if (existing != UINT_MAX) {
+          entry.second.alias = existing;
+          continue;
+        }
         dxbc::SignatureElement element;
-        element.semantic = usage_name_of(entry.second.usage);
-        element.index = entry.second.usage_index;
+        element.semantic = semantic;
+        element.index = index;
         element.reg = entry.first;
         // the components the vertex carries: the input signature declares exactly the ones the shader reads, as
         // Microsoft's compiler does for the same declaration, and the ones the vertex does not carry are completed in
@@ -1207,6 +1222,8 @@ private:
       vface_temp_ = scratch_++;
     if (!code_.pixel) {
       for (const auto &entry : vs_inputs_) {
+        if (entry.second.alias != UINT_MAX)
+          continue;
         if (!entry.second.supplied || entry.second.mask != 0xF || integer_type(entry.second.type))
           input_shadow_[entry.first] = scratch_++;
       }
@@ -3075,14 +3092,21 @@ private:
       out = dxbc::src_temp(p.regnum, p.swizzle, modifier);
       return true;
     case D3DSPR_INPUT: {
-      // a vertex shader reads an input whose declaration carries fewer components than four through the copy of it
-      // this translation made, which has the ones the vertex does not carry (d3d9_device_shader.cpp's prologue)
-      const UINT shadow = p.regnum < input_shadow_.size() ? input_shadow_[p.regnum] : UINT_MAX;
-      if (!code_.pixel && shadow != UINT_MAX) {
-        out = dxbc::src_temp(shadow, p.swizzle, modifier);
+      if (!code_.pixel) {
+        UINT reg = p.regnum;
+        if (auto it = vs_inputs_.find(reg); it != vs_inputs_.end() && it->second.alias != UINT_MAX)
+          reg = it->second.alias;
+        // a vertex shader reads an input whose declaration carries fewer components than four through the copy of it
+        // this translation made, which has the ones the vertex does not carry (d3d9_device_shader.cpp's prologue)
+        const UINT shadow = reg < input_shadow_.size() ? input_shadow_[reg] : UINT_MAX;
+        if (shadow != UINT_MAX) {
+          out = dxbc::src_temp(shadow, p.swizzle, modifier);
+          return true;
+        }
+        out = dxbc::src_input(reg, p.swizzle, modifier);
         return true;
       }
-      out = dxbc::src_input(code_.pixel ? pixel_input_slot(p.regnum) : p.regnum, p.swizzle, modifier);
+      out = dxbc::src_input(pixel_input_slot(p.regnum), p.swizzle, modifier);
       return true;
     }
     case D3DSPR_LOOP:
@@ -3291,6 +3315,7 @@ private:
     UINT mask = 0;
     UINT type = 0; // the declaration element's D3DDECLTYPE
     bool supplied = false;
+    UINT alias = UINT_MAX; // canonical v# register when another input already claimed this semantic/index
   };
   // a type the input assembly fetches as integers, which D3D9 hands the shader as the floats they are (UBYTE4 (3, 200,
   // 0, 255) reads 3.0, 200.0...; DXVK fetches them through Vulkan's SCALED formats). DEC3N is fetched as unsigned fields

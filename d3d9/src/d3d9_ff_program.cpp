@@ -210,8 +210,13 @@ private:
 
   Register
   input(UINT usage, UINT index) {
+    const UINT key = usage | (index << D3DSP_DCL_USAGEINDEX_SHIFT);
+    for (const auto &[declared_key, reg] : declared_inputs_)
+      if (declared_key == key)
+        return reg;
     const Register reg{D3DSPR_INPUT, inputs_++};
-    p_.declare(usage | (index << D3DSP_DCL_USAGEINDEX_SHIFT), reg);
+    p_.declare(key, reg);
+    declared_inputs_.emplace_back(key, reg);
     return reg;
   }
 
@@ -479,6 +484,7 @@ private:
   const FixedVertexKey &key_;
   Program p_;
   UINT inputs_ = 0;
+  std::vector<std::pair<UINT, Register>> declared_inputs_;
   std::optional<Register> diffuse_, specular_;
   Register eye_, normal_;
 };
