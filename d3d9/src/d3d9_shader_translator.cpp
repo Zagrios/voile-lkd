@@ -468,21 +468,15 @@ private:
       // ps_3_0's dcl names the usage the interpolator carries (dcl_blendweight0 v0 reads the declaration's
       // BLENDWEIGHT). a ps_2_0's dcl of an input register does not: its v# file is the colours, whatever usage
       // token the dcl names (Wine fog_with_shader_test's ps_2_0 dcl v0 reads oD0)
-      if (code_.major == 3 && usage == D3DDECLUSAGE_TEXCOORD) {
-        if (usage_index >= kTexcoordSlots) {
-          reason_ = "a pixel shader texture coordinate past " + std::to_string(kTexcoordSlots) + " stages";
-          return false;
-        }
+      if (code_.major == 3 && usage == D3DDECLUSAGE_TEXCOORD && usage_index < kTexcoordSlots) {
         slot = kSlotTexcoord + usage_index;
-      } else if (code_.major == 3 && usage == D3DDECLUSAGE_COLOR) {
+      } else if (code_.major == 3 && usage == D3DDECLUSAGE_COLOR && usage_index <= 1) {
         // a pixel shader reads the diffuse and specular colours the declaration supplies, at the usage index the dcl
         // named, not the register it reads (Wine's own dcl_color1 v0 reads COLOR1)
-        if (usage_index > 1) {
-          reason_ = "a pixel shader colour input past COLOR1, which a vertex declaration supplies two of";
-          return false;
-        }
         slot = kSlotColour + usage_index;
       } else if (code_.major == 3) {
+        // ps_3_0 allows TEXCOORD0..15, COLOR0..15, and arbitrary declaration usages; usages past the fixed-function
+        // slots allocate interpolators dynamically starting at kSlotDeclaration so vs_3_0 links by semantic and index
         slot = declaration_input_slot(usage, usage_index);
         if (slot == UINT_MAX) {
           reason_ = "a pixel shader input at a register past the interpolators this build packs";
@@ -787,40 +781,42 @@ private:
     case D3DDECLUSAGE_POSITIONT:
       return read_slot("SV_Position", 0, kSlotPosition);
     case D3DDECLUSAGE_COLOR:
-      if (usage_index > 1)
-        return UINT_MAX;
-      return read_slot("COLOR", usage_index, kSlotColour + usage_index);
+      if (usage_index <= 1)
+        return read_slot("COLOR", usage_index, kSlotColour + usage_index);
+      break;
     case D3DDECLUSAGE_TEXCOORD:
-      if (usage_index >= kTexcoordSlots)
-        return UINT_MAX;
-      return read_slot("TEXCOORD", usage_index, kSlotTexcoord + usage_index);
+      if (usage_index < kTexcoordSlots)
+        return read_slot("TEXCOORD", usage_index, kSlotTexcoord + usage_index);
+      break;
     case D3DDECLUSAGE_FOG:
       // oFog is a scalar interpolator the pixel fog epilogue reads when FOGTABLEMODE is NONE (Wine fog_with_shader_test)
-      return read_slot("FOG", 0, kSlotFog);
+      if (usage_index == 0)
+        return read_slot("FOG", 0, kSlotFog);
+      break;
     // a point is one pixel here (MaxPointSize), so its size is an output nothing reads
     case D3DDECLUSAGE_PSIZE:
-    default: {
-      // a vs_3_0 may write any usage a vertex declaration carries as an output: the link is the semantic its dcl
-      // named (Microsoft Learn, "Declaration Types and Usage Flags"), which the pixel stage reads where it declared
-      // the same semantic. one it reads none of is still written, at a free slot, so a program that writes what its
-      // pixel shader ignores still draws. the claim is recorded here, at the dcl that made it: every output dcl is
-      // scanned before any instruction is written, so two dcls of different usages would otherwise be given the same
-      // free slot and the last one written would decide the semantic
-      if (usage <= D3DDECLUSAGE_SAMPLE) {
-        const UINT slot = read_slot(usage_name_of(usage), usage_index, UINT_MAX);
-        if (slot != UINT_MAX) {
-          claimed_outputs_.insert(slot);
-          return slot;
-        }
-        const UINT free = free_output_slot();
-        if (free != UINT_MAX)
-          claimed_outputs_.insert(free);
-        return free;
+    default:
+      break;
+    }
+    // a vs_3_0 may write any usage a vertex declaration carries (including TEXCOORD8..15 and COLOR2..15) as an output:
+    // the link is the semantic its dcl named (Microsoft Learn, "Declaration Types and Usage Flags"), which the pixel
+    // stage reads where it declared the same semantic. one it reads none of is still written, at a free slot, so a
+    // program that writes what its pixel shader ignores still draws. the claim is recorded here, at the dcl that made
+    // it: every output dcl is scanned before any instruction is written, so two dcls of different usages would
+    // otherwise be given the same free slot and the last one written would decide the semantic
+    if (usage <= D3DDECLUSAGE_SAMPLE) {
+      const UINT slot = read_slot(usage_name_of(usage), usage_index, UINT_MAX);
+      if (slot != UINT_MAX) {
+        claimed_outputs_.insert(slot);
+        return slot;
       }
-      (void)regnum;
-      return UINT_MAX;
+      const UINT free = free_output_slot();
+      if (free != UINT_MAX)
+        claimed_outputs_.insert(free);
+      return free;
     }
-    }
+    (void)regnum;
+    return UINT_MAX;
   }
 
   // the lowest output register neither the pixel stage's inputs nor a written output holds: the slot an output of a
